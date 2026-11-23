@@ -40,5 +40,8 @@ public class Skirmish : ModuleRules
 		// PrivateDependencyModuleNames.Add("OnlineSubsystem");
 
 		// To include OnlineSubsystemSteam, add it to the plugins section in your uproject file with the Enabled attribute set to true
+
+		// Loaded only when the config asks for Steam
+		DynamicallyLoadedModuleNames.Add("OnlineSubsystemSteam");
 	}
 }

@@ -5,6 +5,8 @@
 #include "SkirmishHUDWidget.generated.h"
 
 class UTextBlock;
+class UProgressBar;
+class UImage;
 
 UCLASS()
 class SKIRMISH_API USkirmishHUDWidget : public UUserWidget
@@ -30,16 +32,61 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Kill Feed")
     int32 MaxFeedLines = 5;
 
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UProgressBar> HealthBar;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UTextBlock> HealthText;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UImage> Crosshair;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UImage> HitMarker;
+
+    /** A square centred on the screen with an arrow at its top - the whole square turns */
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UWidget> DamageIndicator;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Feedback")
+    float HitMarkerTime = 0.15f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Feedback")
+    float DamageIndicatorTime = 1.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Feedback")
+    FLinearColor BlockedCrosshairColor = FLinearColor(1.f, 0.2f, 0.2f, 0.6f);
+
+    virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+
 private:
     void UpdateMatchInfo();
     void UpdateAmmo();
 
     UFUNCTION()
-    void HandleElimination(const FString& KillerName, const FString& VictimName);
+    void HandleElimination(const FString& KillerName, const FString& VictimName, const FString& WeaponName);
 
     UFUNCTION()
     void HandleAmmoChanged(int32 Ammo, int32 ReserveAmmo, bool bIsReloading);
 
     TArray<FString> FeedLines;
     FTimerHandle RefreshTimer;
+
+    float HitMarkerTimeLeft = 0.f;
+    float DamageTimeLeft = 0.f;
+    FVector LastDamageSource = FVector::ZeroVector;
+
+    void UpdateDamageIndicator();
+
+    UFUNCTION()
+    void HandleHealthChanged(float Health, float MaxHealth);
+
+    UFUNCTION()
+    void HandleHitMarker(bool bKill);
+
+    UFUNCTION()
+    void HandleDamageTaken(FVector SourceLocation);
+
+    UFUNCTION()
+    void HandleAimBlocked(bool bBlocked);
 };

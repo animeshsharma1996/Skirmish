@@ -62,6 +62,12 @@ protected:
 	TObjectPtr<UInputAction> MenuAction;
 
 	void ToggleMenu();
+
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> ScoreboardAction;
+
+	void OpenScoreboard();
+	void CloseScoreboard();
 	void ApplyStartCameraMode();
 
 	virtual void BeginPlay() override;

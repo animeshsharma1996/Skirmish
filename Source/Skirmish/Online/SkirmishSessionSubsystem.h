@@ -18,6 +18,13 @@ class SKIRMISH_API USkirmishSessionSubsystem : public UGameInstanceSubsystem
     GENERATED_BODY()
 
 public:
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+
+    /** "EOS" or "STEAM" - whichever DefaultEngine.ini chose */
+    UFUNCTION(BlueprintPure, Category = "Online")
+    FString GetPlatformName() const;
+
     UPROPERTY(BlueprintAssignable, Category = "Online")
     FOnSkirmishSessionsFound OnSessionsFound;
 
@@ -77,6 +84,11 @@ private:
     FDelegateHandle CreateSessionHandle;
     FDelegateHandle FindSessionsHandle;
     FDelegateHandle JoinSessionHandle;
+    FDelegateHandle InviteAcceptedHandle;
+
+    void ApplyPlayerName();
+    void JoinSearchResult(const FOnlineSessionSearchResult& SearchResult);
+    void HandleInviteAccepted(const bool bWasSuccessful, const int32 ControllerId, FUniqueNetIdPtr UserId, const FOnlineSessionSearchResult& InviteResult);
 
     const FString DevAuthAddress = TEXT("localhost:6300");
     const FString HostMapPath = TEXT("/Game/Maps/Lvl_Lobby");

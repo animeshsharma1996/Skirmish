@@ -64,7 +64,7 @@ void ASkirmishGameMode::RestartPlayer(AController* NewPlayer)
 }
 
 
-void ASkirmishGameMode::PlayerEliminated(APawn* Victim, AController* VictimController, AController* KillerController)
+void ASkirmishGameMode::PlayerEliminated(APawn* Victim, AController* VictimController, AController* KillerController, const FString& WeaponName)
 {
     UE_LOG(LogTemp, Warning, TEXT("%s eliminated %s"), *GetNameSafe(KillerController), *GetNameSafe(VictimController));
 
@@ -134,7 +134,7 @@ void ASkirmishGameMode::PlayerEliminated(APawn* Victim, AController* VictimContr
 
     if (SkirmishGameState)
     {
-        SkirmishGameState->MulticastElimination(KillerState ? KillerState->GetPlayerName() : TEXT("World"), VictimState ? VictimState->GetPlayerName() : TEXT("Unknown"));
+        SkirmishGameState->MulticastElimination(KillerState ? KillerState->GetPlayerName() : TEXT("World"), VictimState ? VictimState->GetPlayerName() : TEXT("Unknown"), WeaponName);
     }
 }
 

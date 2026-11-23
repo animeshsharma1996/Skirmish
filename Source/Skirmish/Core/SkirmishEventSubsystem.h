@@ -5,10 +5,14 @@
 #include "SkirmishGameState.h"
 #include "SkirmishEventSubsystem.generated.h"
 
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnEliminationEvent, const FString&, KillerName, const FString&, VictimName);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnEliminationEvent, const FString&, KillerName, const FString&, VictimName, const FString&, WeaponName);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPhaseChangedEvent, ESkirmishMatchPhase, NewPhase);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnLocalAmmoChangedEvent, int32, Ammo, int32, ReserveAmmo, bool, bIsReloading);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnLobbyChangedEvent);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLocalHealthChangedEvent, float, Health, float, MaxHealth);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLocalHitMarkerEvent, bool, bKill);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLocalDamageTakenEvent, FVector, SourceLocation);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLocalAimBlockedEvent, bool, bBlocked);
 
 UCLASS()
 class SKIRMISH_API USkirmishEventSubsystem : public UWorldSubsystem
@@ -27,4 +31,16 @@ public:
 
     UPROPERTY(BlueprintAssignable, Category = "Events")
     FOnLobbyChangedEvent OnLobbyChanged;
+
+    UPROPERTY(BlueprintAssignable, Category = "Events")
+    FOnLocalHealthChangedEvent OnLocalHealthChanged;
+
+    UPROPERTY(BlueprintAssignable, Category = "Events")
+    FOnLocalHitMarkerEvent OnLocalHitMarker;
+
+    UPROPERTY(BlueprintAssignable, Category = "Events")
+    FOnLocalDamageTakenEvent OnLocalDamageTaken;
+
+    UPROPERTY(BlueprintAssignable, Category = "Events")
+    FOnLocalAimBlockedEvent OnLocalAimBlocked;
 };

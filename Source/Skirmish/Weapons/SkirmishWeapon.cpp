@@ -172,6 +172,22 @@ float ASkirmishWeapon::GetBulletSpeed() const
     return DefaultBullet ? DefaultBullet->GetSpeed() : 0.f;
 }
 
+FString ASkirmishWeapon::GetWeaponName() const
+{
+    if (!WeaponName.IsEmpty())
+    {
+        return WeaponName;
+    }
+
+    // BP_WeaponRifleAK_C becomes RifleAK
+    FString ClassName = GetClass()->GetName();
+    ClassName.RemoveFromStart(TEXT("BP_"));
+    ClassName.RemoveFromStart(TEXT("Weapon"));
+    ClassName.RemoveFromEnd(TEXT("_C"));
+
+    return ClassName;
+}
+
 float ASkirmishWeapon::GetDamageMultiplier(ESkirmishHitZone HitZone) const
 {
     if (HitZone == ESkirmishHitZone::Head)

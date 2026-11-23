@@ -48,7 +48,7 @@ void ASkirmishGameState::HandlePhaseChanged()
     }
 }
 
-void ASkirmishGameState::MulticastElimination_Implementation(const FString& KillerName, const FString& VictimName)
+void ASkirmishGameState::MulticastElimination_Implementation(const FString& KillerName, const FString& VictimName, const FString& WeaponName)
 {
     // Network event arrives ──► publish it locally
     UWorld* World = GetWorld();
@@ -60,7 +60,7 @@ void ASkirmishGameState::MulticastElimination_Implementation(const FString& Kill
 
     if (USkirmishEventSubsystem* Events = World->GetSubsystem<USkirmishEventSubsystem>())
     {
-        Events->OnElimination.Broadcast(KillerName, VictimName);
+        Events->OnElimination.Broadcast(KillerName, VictimName, WeaponName);
     }
 }
 
@@ -114,22 +114,8 @@ FString ASkirmishGameState::GetPhaseText() const
     return FString();
 }
 
-FString ASkirmishGameState::GetScoreboardText() const
+FString ASkirmishGameState::GetScoreboardText(const ASkirmishPlayerState* LocalPlayerState) const
 {
-    TArray<ASkirmishPlayerState*> Players;
-
-    for (APlayerState* PlayerState : PlayerArray)
-    {
-        ASkirmishPlayerState* SkirmishPlayerState = Cast<ASkirmishPlayerState>(PlayerState);
-
-        if (SkirmishPlayerState)
-        {
-            Players.Add(SkirmishPlayerState);
-        }
-    }
-
-    Players.Sort([](const ASkirmishPlayerState& A, const ASkirmishPlayerState& B) { return A.GetKills() > B.GetKills(); });
-
     FString Result;
 
     if (IsTeamGame() && TeamScores.Num() >= 2)
@@ -137,14 +123,10 @@ FString ASkirmishGameState::GetScoreboardText() const
         Result += FString::Printf(TEXT("RED %d  -  %d BLUE\n"), TeamScores[0], TeamScores[1]);
     }
 
-    Result += TEXT("PLAYER   K / D\n");
-
-    for (const ASkirmishPlayerState* SkirmishPlayerState : Players)
+    // Everyone's score is on the Tab scoreboard - the HUD only shows yours
+    if (LocalPlayerState)
     {
-        const FString TeamTag = IsTeamGame() ? FString::Printf(TEXT("[%s] "), *GetTeamName(SkirmishPlayerState->GetTeamIndex())) : FString();
-
-        Result += FString::Printf(TEXT("%s%s   %d / %d\n"), *TeamTag, *SkirmishPlayerState->GetPlayerName(),
-            SkirmishPlayerState->GetKills(), SkirmishPlayerState->GetDeaths());
+        Result += FString::Printf(TEXT("K / D   %d / %d"), LocalPlayerState->GetKills(), LocalPlayerState->GetDeaths());
     }
 
     return Result;

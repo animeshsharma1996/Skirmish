@@ -16,7 +16,7 @@ class ASkirmishGameMode : public AGameModeBase
 public:
 	ASkirmishGameMode();
 
-	void PlayerEliminated(APawn* Victim, AController* VictimController, AController* KillerController);
+	void PlayerEliminated(APawn* Victim, AController* VictimController, AController* KillerController, const FString& WeaponName = FString());
 	virtual void RestartPlayer(AController* NewPlayer) override;
 	virtual void BeginPlay() override;
 	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;

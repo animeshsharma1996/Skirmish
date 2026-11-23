@@ -63,6 +63,9 @@ public:
     USceneComponent* GetMuzzle() const { return Muzzle; }
     float GetTimeBetweenShots() const { return 1.f / FMath::Max(FireRate, 0.1f); }
     float GetDamageMultiplier(ESkirmishHitZone HitZone) const;
+
+    /** For the kill feed : WeaponName, or the Blueprint name without "BP_Weapon" */
+    FString GetWeaponName() const;
     void NotifyAmmoChanged() const;
 
     FRotator AddRecoil();
@@ -104,6 +107,10 @@ protected:
    
     UPROPERTY(VisibleAnywhere, Category = "Weapon")
     TObjectPtr<USceneComponent> Muzzle;
+
+    /** Shown in the kill feed. Empty uses the Blueprint name : BP_WeaponRifleAK shows RifleAK */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon")
+    FString WeaponName;
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon")
     int32 MagazineSize = 30;

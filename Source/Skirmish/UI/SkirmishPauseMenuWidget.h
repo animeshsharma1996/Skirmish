@@ -19,7 +19,7 @@ public:
     FOnResumeRequested OnResumeRequested;
 
 protected:
-    virtual void NativeConstruct() override;
+    virtual void NativeOnInitialized() override;
 
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<UButton> ResumeButton;

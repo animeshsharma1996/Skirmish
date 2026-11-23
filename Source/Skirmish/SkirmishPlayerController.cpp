@@ -70,6 +70,12 @@ void ASkirmishPlayerController::SetupInputComponent()
 	{
 		EnhancedInputComponent->BindAction(MenuAction, ETriggerEvent::Started, this, &ASkirmishPlayerController::ToggleMenu);
 	}
+
+	if (EnhancedInputComponent && ScoreboardAction)
+	{
+		EnhancedInputComponent->BindAction(ScoreboardAction, ETriggerEvent::Started, this, &ASkirmishPlayerController::OpenScoreboard);
+		EnhancedInputComponent->BindAction(ScoreboardAction, ETriggerEvent::Completed, this, &ASkirmishPlayerController::CloseScoreboard);
+	}
 }
 
 void ASkirmishPlayerController::OnRep_PlayerState()
@@ -106,6 +112,26 @@ void ASkirmishPlayerController::ToggleMenu()
 	if (SkirmishHUD)
 	{
 		SkirmishHUD->TogglePauseMenu();
+	}
+}
+
+void ASkirmishPlayerController::OpenScoreboard()
+{
+	ASkirmishHUD* SkirmishHUD = GetHUD<ASkirmishHUD>();
+
+	if (SkirmishHUD)
+	{
+		SkirmishHUD->ShowScoreboard(true);
+	}
+}
+
+void ASkirmishPlayerController::CloseScoreboard()
+{
+	ASkirmishHUD* SkirmishHUD = GetHUD<ASkirmishHUD>();
+
+	if (SkirmishHUD)
+	{
+		SkirmishHUD->ShowScoreboard(false);
 	}
 }
 

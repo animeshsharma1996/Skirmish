@@ -18,6 +18,7 @@ struct FInputActionValue;
 class UTextRenderComponent;
 class UMaterialInterface;
 class ASkirmishWeapon;
+class USkirmishEventSubsystem;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 
@@ -44,8 +45,11 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<USkirmishLagCompensation> LagCompensation;
 
-	UFUNCTION(Client, Reliable)
-	void ClientShowHitMarker(const FString& TargetName);
+	UFUNCTION(Client, Unreliable)
+	void ClientShowHitMarker(bool bKill);
+
+	UFUNCTION(Client, Unreliable)
+	void ClientShowDamageDirection(FVector_NetQuantize SourceLocation);
 
 	UFUNCTION(BlueprintCallable, Category = "Input")
 	virtual void DoMove(float Right, float Forward);
@@ -271,6 +275,19 @@ protected:
 	UCameraComponent* GetActiveCamera() const;
 	FVector GetWeaponAimTarget() const;
 	FVector GetAimTarget() const;
+
+	/** Further than this from the aim point, a hit on the muzzle's path counts as blocked */
+	UPROPERTY(EditDefaultsOnly, Category = "Aiming")
+	float BlockedAimTolerance = 50.f;
+
+	bool bAimBlocked = false;
+
+	/** Stays true after death : the server takes the controller away in the same frame Health reaches 0 */
+	bool bIsLocalPlayerCharacter = false;
+
+	USkirmishEventSubsystem* GetSkirmishEvent() const;
+	void NotifyHealthChanged() const;
+	void UpdateAimBlocked();
 	FTimerHandle AutoFireTimer;
 	ESkirmishHitZone GetHitZone(FName BoneName) const;
 	bool IsBoneInZone(FName BoneName, const TArray<FName>& ZoneBones) const;

@@ -7,6 +7,8 @@
 #include "SkirmishTypes.h"
 #include "SkirmishGameState.generated.h"
 
+class ASkirmishPlayerState;
+
 UENUM(BlueprintType)
 enum class ESkirmishMatchPhase : uint8
 {
@@ -49,13 +51,14 @@ public:
     bool bWaitingForPlayers = false;
 
     UFUNCTION(NetMulticast, Reliable)
-    void MulticastElimination(const FString& KillerName, const FString& VictimName);
+    void MulticastElimination(const FString& KillerName, const FString& VictimName, const FString& WeaponName);
 
     UFUNCTION(BlueprintPure, Category = "Match")
     FString GetPhaseText() const;
 
+    /** The team score, and only this player's K / D - everyone else is on the Tab scoreboard */
     UFUNCTION(BlueprintPure, Category = "Match")
-    FString GetScoreboardText() const;
+    FString GetScoreboardText(const ASkirmishPlayerState* LocalPlayerState) const;
 
     bool IsTeamGame() const { return GameType == ESkirmishGameType::Team; }
     static FString GetTeamName(int32 TeamIndex);

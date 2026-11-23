@@ -19,6 +19,7 @@
 #include "Animation/AnimMontage.h"
 #include "Core/SkirmishPlayerState.h"
 #include "Core/SkirmishLagCompensation.h"
+#include "Core/SkirmishEventSubsystem.h"
 
 ASkirmishCharacter::ASkirmishCharacter()
 {
@@ -27,6 +28,9 @@ ASkirmishCharacter::ASkirmishCharacter()
 
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
 	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Bullet, ECR_Ignore);
+
+	// The aim trace must find the body under the crosshair, not the capsule in front of it
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Weapon, ECR_Ignore);
 		
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = true; // Always face where the camera looks, like Fortnite
@@ -82,6 +86,7 @@ ASkirmishCharacter::ASkirmishCharacter()
 	{
 		CharacterMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 		CharacterMesh->SetCollisionResponseToChannel(ECC_Bullet, ECR_Ignore);
+		CharacterMesh->SetCollisionResponseToChannel(ECC_Weapon, ECR_Ignore);
 	}
 
 	VisualMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("VisualMesh"));
@@ -94,6 +99,7 @@ ASkirmishCharacter::ASkirmishCharacter()
 		VisualMesh->SetCollisionObjectType(ECC_Pawn);
 		VisualMesh->SetCollisionResponseToAllChannels(ECR_Ignore);
 		VisualMesh->SetCollisionResponseToChannel(ECC_Bullet, ECR_Block);
+		VisualMesh->SetCollisionResponseToChannel(ECC_Weapon, ECR_Block);
 		VisualMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 	}
 
@@ -133,6 +139,8 @@ void ASkirmishCharacter::BeginPlay()
 
 		EquipWeapon(0);
 	}
+
+	NotifyHealthChanged();
 }
 
 void ASkirmishCharacter::Tick(float DeltaSeconds)
@@ -160,6 +168,7 @@ void ASkirmishCharacter::Tick(float DeltaSeconds)
 		}
 
 		RecoverRecoil(DeltaSeconds);
+		UpdateAimBlocked();
 	}
 
 	if (CurrentWeapon && GetNetMode() != NM_DedicatedServer) // Cosmetic, so a dedicated server skips it
@@ -200,6 +209,14 @@ void ASkirmishCharacter::NotifyControllerChanged()
 	{
 		CurrentWeapon->NotifyAmmoChanged();
 	}
+
+	// IsLocallyControlled is only true once a controller has possessed this character
+	if (IsLocallyControlled())
+	{
+		bIsLocalPlayerCharacter = true;
+	}
+
+	NotifyHealthChanged();
 }
 
 void ASkirmishCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -601,16 +618,94 @@ void ASkirmishCharacter::RecoverRecoil(float DeltaSeconds)
 	RecoilOffset = Remaining;
 }
 
-void ASkirmishCharacter::ClientShowHitMarker_Implementation(const FString& TargetName)
+USkirmishEventSubsystem* ASkirmishCharacter::GetSkirmishEvent() const
 {
-	UKismetSystemLibrary::PrintString(this, FString::Printf(TEXT("HIT %s!"), *TargetName), true, false, FLinearColor::Red, 2.f);
+	UWorld* World = GetWorld();
+
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	return World->GetSubsystem<USkirmishEventSubsystem>();
+}
+
+void ASkirmishCharacter::NotifyHealthChanged() const
+{
+	USkirmishEventSubsystem* SkirmishEvent = GetSkirmishEvent();
+
+	// Only your own health goes on your HUD - including the 0 that arrives after the controller has gone
+	if (!SkirmishEvent || !(IsLocallyControlled() || bIsLocalPlayerCharacter))
+	{
+		return;
+	}
+
+	SkirmishEvent->OnLocalHealthChanged.Broadcast(Health, MaxHealth);
+}
+
+void ASkirmishCharacter::ClientShowHitMarker_Implementation(bool bKill)
+{
+	USkirmishEventSubsystem* SkirmishEvent = GetSkirmishEvent();
+
+	if (SkirmishEvent)
+	{
+		SkirmishEvent->OnLocalHitMarker.Broadcast(bKill);
+	}
+}
+
+void ASkirmishCharacter::ClientShowDamageDirection_Implementation(FVector_NetQuantize SourceLocation)
+{
+	USkirmishEventSubsystem* SkirmishEvent = GetSkirmishEvent();
+
+	if (SkirmishEvent)
+	{
+		SkirmishEvent->OnLocalDamageTaken.Broadcast(SourceLocation);
+	}
 }
 
 void ASkirmishCharacter::HandleWeaponHit(AActor* HitActor, FVector Location)
 {
-	if (Cast<APawn>(HitActor))
+	const ASkirmishCharacter* HitCharacter = Cast<ASkirmishCharacter>(HitActor);
+
+	if (HitCharacter)
 	{
-		ClientShowHitMarker(HitActor->GetName());
+		ClientShowHitMarker(HitCharacter->IsDead());
+	}
+}
+
+void ASkirmishCharacter::UpdateAimBlocked()
+{
+	UWorld* World = GetWorld();
+	USceneComponent* Muzzle = CurrentWeapon ? CurrentWeapon->GetMuzzle() : nullptr;
+
+	if (!World || !Muzzle)
+	{
+		return;
+	}
+
+	const FVector AimTarget = GetAimTarget();
+
+	FCollisionQueryParams Params;
+	Params.AddIgnoredActor(this);
+	Params.AddIgnoredActor(CurrentWeapon);
+
+	FHitResult Hit;
+	const bool bHit = World->LineTraceSingleByChannel(Hit, Muzzle->GetComponentLocation(), AimTarget, ECC_Weapon, Params);
+	const bool bBlocked = bHit && FVector::Dist(Hit.ImpactPoint, AimTarget) > BlockedAimTolerance;
+
+	// Only tell the HUD when it changes
+	if (bBlocked == bAimBlocked)
+	{
+		return;
+	}
+
+	bAimBlocked = bBlocked;
+
+	USkirmishEventSubsystem* SkirmishEvent = GetSkirmishEvent();
+
+	if (SkirmishEvent)
+	{
+		SkirmishEvent->OnLocalAimBlocked.Broadcast(bAimBlocked);
 	}
 }
 
@@ -656,6 +751,12 @@ float ASkirmishCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 
 	Health = FMath::Clamp(Health - Applied, 0.f, MaxHealth);
 	UpdateLabel();
+	NotifyHealthChanged();
+
+	if (DamageCauser)
+	{
+		ClientShowDamageDirection(DamageCauser->GetActorLocation());
+	}
 
 	if (IsDead())
 	{
@@ -666,7 +767,11 @@ float ASkirmishCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 		{
 			if (ASkirmishGameMode* GameMode = World->GetAuthGameMode<ASkirmishGameMode>())
 			{
-				GameMode->PlayerEliminated(this, GetController(), EventInstigator);
+				// The damage causer is the weapon that fired the last shot
+				const ASkirmishWeapon* KillerWeapon = Cast<ASkirmishWeapon>(DamageCauser);
+				const FString WeaponName = KillerWeapon ? KillerWeapon->GetWeaponName() : FString();
+
+				GameMode->PlayerEliminated(this, GetController(), EventInstigator, WeaponName);
 			}
 		}
 	}
@@ -732,10 +837,12 @@ void ASkirmishCharacter::Heal(int32 Amount)
 
 	Health = FMath::Min(Health + Amount, MaxHealth);
 	UpdateLabel();
+	NotifyHealthChanged();
 }
 
 void ASkirmishCharacter::OnRep_Health()
 {
+	NotifyHealthChanged();
 	UpdateLabel();
 
 	if (IsDead())

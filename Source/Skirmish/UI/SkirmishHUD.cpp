@@ -1,6 +1,7 @@
 #include "SkirmishHUD.h"
 #include "SkirmishHUDWidget.h"
 #include "SkirmishPauseMenuWidget.h"
+#include "SkirmishScoreboardWidget.h"
 
 void ASkirmishHUD::BeginPlay()
 {
@@ -8,7 +9,16 @@ void ASkirmishHUD::BeginPlay()
 
     APlayerController* PlayerController = GetOwningPlayerController();
 
-    if (!HUDWidgetClass || !PlayerController)
+    if (!PlayerController)
+    {
+        return;
+    }
+
+    // The main menu left the viewport in UI Only mode - it survives map travel, so hand input back to the game
+    PlayerController->SetInputMode(FInputModeGameOnly());
+    PlayerController->SetShowMouseCursor(false);
+
+    if (!HUDWidgetClass)
     {
         return;
     }
@@ -45,6 +55,7 @@ void ASkirmishHUD::TogglePauseMenu()
             return;
         }
 
+        PauseMenu->SetIsFocusable(true);
         PauseMenu->OnResumeRequested.AddDynamic(this, &ASkirmishHUD::ClosePauseMenu);
     }
 
@@ -70,5 +81,34 @@ void ASkirmishHUD::ClosePauseMenu()
     {
         PlayerController->SetInputMode(FInputModeGameOnly());
         PlayerController->SetShowMouseCursor(false);
+    }
+}
+
+void ASkirmishHUD::ShowScoreboard(bool bShow)
+{
+    APlayerController* PlayerController = GetOwningPlayerController();
+
+    if (!PlayerController || !ScoreboardClass)
+    {
+        return;
+    }
+
+    if (!Scoreboard)
+    {
+        Scoreboard = CreateWidget<USkirmishScoreboardWidget>(PlayerController, ScoreboardClass);
+
+        if (!Scoreboard)
+        {
+            return;
+        }
+    }
+
+    if (bShow && !Scoreboard->IsInViewport())
+    {
+        Scoreboard->AddToViewport(5);
+    }
+    else if (!bShow)
+    {
+        Scoreboard->RemoveFromParent();
     }
 }

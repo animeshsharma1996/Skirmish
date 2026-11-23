@@ -43,6 +43,67 @@ namespace
     }
 }
 
+void USkirmishSessionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+
+    IOnlineSessionPtr SessionInterface = GetSessionInterface();
+
+    if (SessionInterface.IsValid())
+    {
+        // Steam : "Join Game" on a friend in the overlay arrives as an accepted invite
+        InviteAcceptedHandle = SessionInterface->AddOnSessionUserInviteAcceptedDelegate_Handle(
+            FOnSessionUserInviteAcceptedDelegate::CreateUObject(this, &USkirmishSessionSubsystem::HandleInviteAccepted));
+    }
+}
+
+void USkirmishSessionSubsystem::Deinitialize()
+{
+    IOnlineSessionPtr SessionInterface = GetSessionInterface();
+
+    if (SessionInterface.IsValid())
+    {
+        SessionInterface->ClearOnSessionUserInviteAcceptedDelegate_Handle(InviteAcceptedHandle);
+    }
+
+    Super::Deinitialize();
+}
+
+void USkirmishSessionSubsystem::HandleInviteAccepted(const bool bWasSuccessful, const int32 ControllerId, FUniqueNetIdPtr UserId, const FOnlineSessionSearchResult& InviteResult)
+{
+    if (!bWasSuccessful || !InviteResult.IsValid())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("Invite : the game could not be found"));
+        return;
+    }
+
+    UE_LOG(LogTemp, Warning, TEXT("Invite : joining %s"), *InviteResult.Session.OwningUserName);
+    JoinSearchResult(InviteResult);
+}
+
+FString USkirmishSessionSubsystem::GetPlatformName() const
+{
+    IOnlineSubsystem* OnlineSubsystem = IOnlineSubsystem::Get();
+
+    if (!OnlineSubsystem)
+    {
+        return TEXT("None");
+    }
+
+    return OnlineSubsystem->GetSubsystemName().ToString();
+}
+
+void USkirmishSessionSubsystem::ApplyPlayerName()
+{
+    UGameInstance* GameInstance = GetGameInstance();
+    APlayerController* PlayerController = GameInstance ? GameInstance->GetFirstLocalPlayerController() : nullptr;
+
+    if (PlayerController)
+    {
+        PlayerController->SetName(GetPlayerName());
+    }
+}
+
 IOnlineIdentityPtr USkirmishSessionSubsystem::GetIdentityInterface() const
 {
     IOnlineSubsystem* OnlineSubsystem = IOnlineSubsystem::Get();
@@ -61,12 +122,14 @@ void USkirmishSessionSubsystem::Login(const FString& CredentialName)
 
     if (!IdentityInterface.IsValid())
     {
-        UE_LOG(LogTemp, Error, TEXT("No online identity - is the Online Subsystem EOS plugin enabled?"));
+        UE_LOG(LogTemp, Error, TEXT("No online identity - is an Online Subsystem plugin enabled?"));
         return;
     }
 
     if (IsLoggedIn())
     {
+        // Steam logs in with the Steam client, before the game starts
+        ApplyPlayerName();
         OnLoginComplete.Broadcast(true, GetPlayerName());
         return;
     }
@@ -99,7 +162,7 @@ void USkirmishSessionSubsystem::HandleLoginComplete(int32 LocalUserNum, bool bWa
     }
 
     const FString Message = bWasSuccessful
-        ? FString::Printf(TEXT("Logged in as %s"), *GetPlayerName())
+        ? FString::Printf(TEXT("Logged in to %s as %s"), *GetPlatformName(), *GetPlayerName())
         : FString::Printf(TEXT("Login failed : %s"), *Error);
 
     UE_LOG(LogTemp, Warning, TEXT("%s"), *Message);
@@ -113,13 +176,7 @@ void USkirmishSessionSubsystem::HandleLoginComplete(int32 LocalUserNum, bool bWa
 
     if (bWasSuccessful)
     {
-        UGameInstance* GameInstance = GetGameInstance();
-        APlayerController* PlayerController = GameInstance ? GameInstance->GetFirstLocalPlayerController() : nullptr;
-
-        if (PlayerController)
-        {
-            PlayerController->SetName(GetPlayerName());
-        }
+        ApplyPlayerName();
     }
 }
 
@@ -328,25 +385,31 @@ void USkirmishSessionSubsystem::JoinGame(int32 Index)
         return;
     }
 
-    ClearSessionThen([this, Index]()
+    JoinSearchResult(SessionSearch->SearchResults[Index]);
+}
+
+void USkirmishSessionSubsystem::JoinSearchResult(const FOnlineSessionSearchResult& SearchResult)
+{
+    // A copy : a new search could replace the list while the old session is being destroyed
+    ClearSessionThen([this, SearchResult]()
+    {
+        IOnlineSessionPtr SessionInterface = GetSessionInterface();
+
+        if (!SessionInterface.IsValid())
         {
-            IOnlineSessionPtr SessionInterface = GetSessionInterface();
+            OnJoinComplete.Broadcast(false);
+            return;
+        }
 
-            if (!SessionInterface.IsValid() || !SessionSearch.IsValid() || !SessionSearch->SearchResults.IsValidIndex(Index))
-            {
-                OnJoinComplete.Broadcast(false);
-                return;
-            }
+        JoinSessionHandle = SessionInterface->AddOnJoinSessionCompleteDelegate_Handle(
+            FOnJoinSessionCompleteDelegate::CreateUObject(this, &USkirmishSessionSubsystem::HandleJoinSessionComplete));
 
-            JoinSessionHandle = SessionInterface->AddOnJoinSessionCompleteDelegate_Handle(
-                FOnJoinSessionCompleteDelegate::CreateUObject(this, &USkirmishSessionSubsystem::HandleJoinSessionComplete));
-
-            if (!SessionInterface->JoinSession(0, NAME_GameSession, SessionSearch->SearchResults[Index]))
-            {
-                SessionInterface->ClearOnJoinSessionCompleteDelegate_Handle(JoinSessionHandle);
-                OnJoinComplete.Broadcast(false);
-            }
-        });
+        if (!SessionInterface->JoinSession(0, NAME_GameSession, SearchResult))
+        {
+            SessionInterface->ClearOnJoinSessionCompleteDelegate_Handle(JoinSessionHandle);
+            OnJoinComplete.Broadcast(false);
+        }
+    });
 }
 
 void USkirmishSessionSubsystem::HandleJoinSessionComplete(FName SessionName, EOnJoinSessionCompleteResult::Type Result)

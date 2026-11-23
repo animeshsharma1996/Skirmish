@@ -4,9 +4,11 @@
 #include "Online/SkirmishSessionSubsystem.h"
 #include "SkirmishPlayerController.h"
 
-void USkirmishPauseMenuWidget::NativeConstruct()
+void USkirmishPauseMenuWidget::NativeOnInitialized()
 {
-    Super::NativeConstruct();
+    Super::NativeOnInitialized();
+
+    // The menu is opened many times but created once, so bind each button once
 
     if (ResumeButton)
     {

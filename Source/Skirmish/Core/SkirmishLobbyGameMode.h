@@ -20,7 +20,7 @@ public:
 
 protected:
     UPROPERTY(EditDefaultsOnly, Category = "Lobby")
-    FString MatchMapPath = TEXT("/Game/Maps/StylizedEgypt");
+    FString MatchMapPath = TEXT("/Game/Maps/StylizedEgypt/Maps/Lvl_StylizedEgyptDemo");
 
     UPROPERTY(EditDefaultsOnly, Category = "Lobby")
     int32 MinPlayers = 2;
