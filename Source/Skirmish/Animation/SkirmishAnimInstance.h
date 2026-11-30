@@ -38,6 +38,9 @@ protected:
     bool bIsFalling = false;
 
     UPROPERTY(BlueprintReadOnly, Category = "Skirmish")
+    bool bIsCrouching = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Skirmish")
     float AimPitch = 0.f;
 
     UPROPERTY(BlueprintReadOnly, Category = "Skirmish")
@@ -46,7 +49,7 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Skirmish")
     bool bHasWeapon = false;
 
-    /** In first person the upper body holds still and only the legs move, like Valorant - on every screen */
+    /** In first person the upper body holds still and only the legs move, like Valorant - on your own screen only */
     UPROPERTY(BlueprintReadOnly, Category = "Skirmish")
     bool bIsFirstPerson = false;
 
@@ -56,8 +59,18 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Weapon Animation")
     TObjectPtr<UBlendSpace> DefaultAimOffset;
 
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon Animation")
+    TObjectPtr<UBlendSpace> DefaultCrouchBlendSpace;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Weapon Animation")
+    TObjectPtr<UBlendSpace> CrouchBlendSpace;
+
     UPROPERTY(BlueprintReadOnly, Category = "Weapon Animation")
     TObjectPtr<UBlendSpace> MovementBlendSpace;
+
+    /** What the locomotion states play : the crouch Blend Space while crouched, the movement one otherwise */
+    UPROPERTY(BlueprintReadOnly, Category = "Weapon Animation")
+    TObjectPtr<UBlendSpace> LocomotionBlendSpace;
 
     UPROPERTY(BlueprintReadOnly, Category = "Weapon Animation")
     TObjectPtr<UBlendSpace> AimOffset;

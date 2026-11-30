@@ -48,7 +48,7 @@ public:
     FString GetPlayerName() const;
 
     UFUNCTION(BlueprintCallable, Category = "Online")
-    void HostGame(ESkirmishGameType GameType, int32 MaxPlayers = 8);
+    void HostGame(ESkirmishGameType GameType);
 
     UFUNCTION(BlueprintCallable, Category = "Online")
     void FindGames();
@@ -87,6 +87,10 @@ private:
     FDelegateHandle InviteAcceptedHandle;
 
     void ApplyPlayerName();
+
+    /** Steam when the Steam client is running, EOS otherwise. -SkirmishPlatform=EOS or =Steam on the command line wins */
+    void SelectPlatform();
+    void ApplyNetDriver(const FString& Platform);
     void JoinSearchResult(const FOnlineSessionSearchResult& SearchResult);
     void HandleInviteAccepted(const bool bWasSuccessful, const int32 ControllerId, FUniqueNetIdPtr UserId, const FOnlineSessionSearchResult& InviteResult);
 

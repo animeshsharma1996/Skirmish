@@ -9,8 +9,8 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnEliminationEvent, const FStrin
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPhaseChangedEvent, ESkirmishMatchPhase, NewPhase);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnLocalAmmoChangedEvent, int32, Ammo, int32, ReserveAmmo, bool, bIsReloading);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnLobbyChangedEvent);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLocalHealthChangedEvent, float, Health, float, MaxHealth);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLocalHitMarkerEvent, bool, bKill);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLocalHealthChangedEvent, float, Health, float, MaxHaealth);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLocalHitMarkerEvent, bool, bKill, bool, bHeadshot);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLocalDamageTakenEvent, FVector, SourceLocation);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLocalAimBlockedEvent, bool, bBlocked);
 

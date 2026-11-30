@@ -30,8 +30,13 @@ public:
     int32 GetTeamIndex() const { return TeamIndex; }
     void SetCameraMode(ESkirmishCameraMode NewMode);
     ESkirmishCameraMode GetCameraMode() const { return CameraMode; }
+    void SetOutlineColour(const FLinearColor& NewColour) { OutlineColour = NewColour; }
+    FLinearColor GetOutlineColour() const { return OutlineColour; }
 
 protected:
+    /** Only the server needs it : the character replicates the colour */
+    FLinearColor OutlineColour = FLinearColor::Transparent;
+
     /** Set locally straight away, then sent to the server so other players see the right pose */
     UPROPERTY(Replicated)
     ESkirmishCameraMode CameraMode = ESkirmishCameraMode::ThirdPerson;

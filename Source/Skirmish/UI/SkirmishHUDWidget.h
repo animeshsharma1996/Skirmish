@@ -7,6 +7,7 @@
 class UTextBlock;
 class UProgressBar;
 class UImage;
+class USoundBase;
 
 UCLASS()
 class SKIRMISH_API USkirmishHUDWidget : public UUserWidget
@@ -52,6 +53,15 @@ protected:
     float HitMarkerTime = 0.15f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Feedback")
+    TObjectPtr<USoundBase> HitSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Feedback")
+    TObjectPtr<USoundBase> HeadshotSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Feedback")
+    TObjectPtr<USoundBase> KillSound;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Feedback")
     float DamageIndicatorTime = 1.f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Feedback")
@@ -82,7 +92,7 @@ private:
     void HandleHealthChanged(float Health, float MaxHealth);
 
     UFUNCTION()
-    void HandleHitMarker(bool bKill);
+    void HandleHitMarker(bool bKill, bool bHeadshot);
 
     UFUNCTION()
     void HandleDamageTaken(FVector SourceLocation);

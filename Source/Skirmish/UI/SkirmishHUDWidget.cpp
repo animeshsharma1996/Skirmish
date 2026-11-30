@@ -126,7 +126,9 @@ void USkirmishHUDWidget::HandleAmmoChanged(int32 Ammo, int32 ReserveAmmo, bool b
         return;
     }
 
-    AmmoText->SetText(FText::FromString(FString::Printf(TEXT("%d / %d"), Ammo, ReserveAmmo)));
+    // \u221E is the infinity sign
+    const FString Reserve = ReserveAmmo < 0 ? FString(TEXT("\u221E")) : FString::FromInt(ReserveAmmo);
+    AmmoText->SetText(FText::FromString(FString::Printf(TEXT("%d / %s"), Ammo, *Reserve)));
 }
 
 void USkirmishHUDWidget::HandleHealthChanged(float Health, float MaxHealth)
@@ -142,16 +144,31 @@ void USkirmishHUDWidget::HandleHealthChanged(float Health, float MaxHealth)
     }
 }
 
-void USkirmishHUDWidget::HandleHitMarker(bool bKill)
+void USkirmishHUDWidget::HandleHitMarker(bool bKill, bool bHeadshot)
 {
-    if (!HitMarker)
+    if (HitMarker)
     {
-        return;
+        // White for a hit, red for a kill
+        HitMarker->SetColorAndOpacity(bKill ? FLinearColor::Red : FLinearColor::White);
+        HitMarkerTimeLeft = HitMarkerTime;
     }
 
-    // White for a hit, red for a kill
-    HitMarker->SetColorAndOpacity(bKill ? FLinearColor::Red : FLinearColor::White);
-    HitMarkerTimeLeft = HitMarkerTime;
+    // A kill beats a headshot, a headshot beats a plain hit
+    USoundBase* FeedbackSound = HitSound;
+
+    if (bKill)
+    {
+        FeedbackSound = KillSound;
+    }
+    else if (bHeadshot)
+    {
+        FeedbackSound = HeadshotSound;
+    }
+
+    if (FeedbackSound)
+    {
+        PlaySound(FeedbackSound);
+    }
 }
 
 void USkirmishHUDWidget::HandleDamageTaken(FVector SourceLocation)

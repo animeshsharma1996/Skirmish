@@ -5,6 +5,10 @@
 #include "Online/OnlineSessionNames.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "GameFramework/GameSession.h"
+#include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "HAL/PlatformProcess.h"
 
 namespace
 {
@@ -47,6 +51,9 @@ void USkirmishSessionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
 
+    // Before anything asks for the online subsystem or makes a net driver
+    SelectPlatform();
+
     IOnlineSessionPtr SessionInterface = GetSessionInterface();
 
     if (SessionInterface.IsValid())
@@ -79,6 +86,67 @@ void USkirmishSessionSubsystem::HandleInviteAccepted(const bool bWasSuccessful, 
 
     UE_LOG(LogTemp, Warning, TEXT("Invite : joining %s"), *InviteResult.Session.OwningUserName);
     JoinSearchResult(InviteResult);
+}
+
+void USkirmishSessionSubsystem::SelectPlatform()
+{
+    FString Platform;
+
+    // A command line choice always wins : -SkirmishPlatform=EOS or -SkirmishPlatform=Steam
+    if (!FParse::Value(FCommandLine::Get(), TEXT("SkirmishPlatform="), Platform))
+    {
+        // Steam needs its client running. The editor (PIE) and dedicated servers always use EOS,
+        // so two PIE windows can still log in as two different players
+        const bool bSteamRunning = FPlatformProcess::IsApplicationRunning(TEXT("steam.exe")) || FPlatformProcess::IsApplicationRunning(TEXT("steam"));
+        const bool bCanUseSteam = !GIsEditor && !IsRunningDedicatedServer() && bSteamRunning;
+
+        Platform = bCanUseSteam ? TEXT("Steam") : TEXT("EOS");
+    }
+
+    FString CurrentPlatform;
+    GConfig->GetString(TEXT("OnlineSubsystem"), TEXT("DefaultPlatformService"), CurrentPlatform, GEngineIni);
+
+    if (!CurrentPlatform.Equals(Platform, ESearchCase::IgnoreCase))
+    {
+        // The engine reads the default platform from config, so change it there and reload it
+        GConfig->SetString(TEXT("OnlineSubsystem"), TEXT("DefaultPlatformService"), *Platform, GEngineIni);
+        IOnlineSubsystem::ReloadDefaultSubsystem();
+
+        // Steam would not start (for example, not logged in) : fall back to EOS
+        if (!IOnlineSubsystem::Get())
+        {
+            Platform = TEXT("EOS");
+            GConfig->SetString(TEXT("OnlineSubsystem"), TEXT("DefaultPlatformService"), *Platform, GEngineIni);
+            IOnlineSubsystem::ReloadDefaultSubsystem();
+        }
+    }
+
+    ApplyNetDriver(Platform);
+
+    UE_LOG(LogTemp, Warning, TEXT("Online platform : %s"), *GetPlatformName());
+}
+
+void USkirmishSessionSubsystem::ApplyNetDriver(const FString& Platform)
+{
+    // The editor has its own net drivers (plain IP) for PIE : leave them alone
+    if (!GEngine || GIsEditor)
+    {
+        return;
+    }
+
+    // Steam's net driver joins Steam lobbies and still connects to plain IP addresses (hosted servers).
+    // EOS's net driver does the same for EOS lobbies
+    const bool bSteam = Platform.Equals(TEXT("Steam"), ESearchCase::IgnoreCase);
+    const FName DriverClassName = bSteam ? FName(TEXT("/Script/SocketSubsystemSteamIP.SteamNetDriver")) : FName(TEXT("/Script/SocketSubsystemEOS.NetDriverEOS"));
+
+    for (FNetDriverDefinition& Definition : GEngine->NetDriverDefinitions)
+    {
+        if (Definition.DefName == NAME_GameNetDriver)
+        {
+            Definition.DriverClassName = DriverClassName;
+            Definition.DriverClassNameFallback = FName(TEXT("/Script/OnlineSubsystemUtils.IpNetDriver"));
+        }
+    }
 }
 
 FString USkirmishSessionSubsystem::GetPlatformName() const
@@ -250,7 +318,7 @@ void USkirmishSessionSubsystem::HandleDestroySessionComplete(FName SessionName, 
     }
 }
 
-void USkirmishSessionSubsystem::HostGame(ESkirmishGameType GameType, int32 MaxPlayers)
+void USkirmishSessionSubsystem::HostGame(ESkirmishGameType GameType)
 {
     if (!GetSessionInterface().IsValid() || !IsLoggedIn())
     {
@@ -258,6 +326,10 @@ void USkirmishSessionSubsystem::HostGame(ESkirmishGameType GameType, int32 MaxPl
         OnHostComplete.Broadcast(false);
         return;
     }
+
+    // One setting for every way of hosting : [/Script/Engine.GameSession] in DefaultGame.ini
+    const AGameSession* DefaultGameSession = GetDefault<AGameSession>();
+    const int32 MaxPlayers = DefaultGameSession ? DefaultGameSession->MaxPlayers : 12;
 
     ClearSessionThen([this, GameType, MaxPlayers]()
     {

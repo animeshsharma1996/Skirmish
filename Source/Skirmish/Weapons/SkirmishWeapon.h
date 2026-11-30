@@ -8,7 +8,7 @@
 #define ECC_Weapon ECC_GameTraceChannel1
 #define ECC_Bullet ECC_GameTraceChannel2
 
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnWeaponHit, AActor*, HitActor, FVector, Location);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnWeaponHit, AActor*, HitActor, FVector, Location, bool, bHeadshot);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnWeaponFired);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnWeaponReloadStarted);
 
@@ -81,8 +81,10 @@ public:
     int32 GetMagazineSize() const { return MagazineSize; }
     UAnimMontage* GetReloadMontage() const { return ReloadMontage; }
     UAnimMontage* GetEquipMontage() const { return EquipMontage; }
+    USoundBase* GetEquipSound() const { return EquipSound; }
     UBlendSpace* GetMovementBlendSpace() const { return MovementBlendSpace; }
     UBlendSpace* GetAimOffset() const { return AimOffset; }
+    UBlendSpace* GetCrouchBlendSpace() const { return CrouchBlendSpace; }
 
     bool GetLeftHandTransform(FTransform& OutTransform) const;
     bool GetLeftHandGripInPivot(FTransform& OutTransform) const;
@@ -94,7 +96,10 @@ protected:
     float AimCorrectionAlpha = 0.f;
     int32 ShotsInBurst = 0;
     float LastLocalShotTime = -100.f;
-    float GetBurstSpread() const;
+
+    void BuildDefaultSprayPattern();
+    float GetBaseSpread(bool bAiming) const;
+    float GetMaxShotAngle(bool bAiming) const;
 
     UPROPERTY(VisibleAnywhere, Category = "Weapon")
     TObjectPtr<UStaticMeshComponent> Mesh;
@@ -136,17 +141,23 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Weapon")
     float Range = 10000.f;
 
+    /** Standing still, not aiming. Small : the first shot should hit what is under the crosshair */
     UPROPERTY(EditDefaultsOnly, Category = "Weapon")
-    float HipSpread = 2.5f;
+    float HipSpread = 0.4f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon")
-    float AimSpread = 0.5f;
+    float AimSpread = 0.f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Bullet")
     TSubclassOf<ASkirmishBullet> BulletClass;
 
+    /** The shooter sees their own tracers */
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Bullet")
-    bool bShowTracer = true;
+    bool bTracerForMe = true;
+
+    /** Other players see this weapon's tracers too (Vandal yes, Phantom no) */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Bullet")
+    bool bTracerForOthers = true;
 
     /** Bullets made at the start, so firing never has to spawn one */
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Bullet")
@@ -161,17 +172,38 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Recoil")
     float MaxRecoilPitch = 6.f;
 
-    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Recoil")
-    float SpreadPerShot = 0.3f;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Recoil")
-    float MaxBurstSpread = 3.f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Recoil")
     float RecoilResetTime = 0.25f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Recoil")
     float RecoilRecoverySpeed = 12.f;
+
+    /** Where each shot of a spray goes, in degrees from the crosshair (X right, Y up). Empty builds a default */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Spray")
+    TArray<FVector2D> SprayPattern;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Spray")
+    float HipPatternScale = 1.f;
+
+    /** Aiming tightens the whole pattern */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Spray")
+    float AimPatternScale = 0.6f;
+
+    /** A little randomness on top of the pattern, so sprays are learnable but not robotic */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Spray")
+    float PatternJitter = 0.15f;
+
+    /** Extra spread at full running speed */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Spray")
+    float MovingSpread = 3.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Spray")
+    float MovingSpreadSpeed = 450.f;
+
+    /** Extra spread while in the air */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Spray")
+    float AirSpread = 5.f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
     TObjectPtr<UNiagaraSystem> MuzzleFlash;
@@ -180,13 +212,20 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
     TObjectPtr<UNiagaraSystem> TracerEffect;
 
-    /** Must match Velocity X in the tracer's Add Velocity */
+    /** Sent to the tracer as User.TracerVelocity */
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
     float TracerSpeed = 30000.f;
 
-    /** Must match Sprite Size Y in the tracer's Initialize Particle */
+    /** Sent to the tracer as User.TracerSize (width, length) */
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
-    float TracerLength = 300.f;
+    float TracerLength = 600.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
+    float TracerWidth = 6.f;
+
+    /** Values above 1 glow. Sent as User.TracerColour */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
+    FLinearColor TracerColour = FLinearColor(10.f, 5.f, 1.5f, 1.f);
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
     TSubclassOf<UCameraShakeBase> FireCameraShake;
@@ -196,6 +235,10 @@ protected:
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
     TObjectPtr<USoundBase> FireSound;
+
+    /** Plays when this weapon is drawn, for everyone nearby */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
+    TObjectPtr<USoundBase> EquipSound;
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Animation")
     TObjectPtr<UAnimMontage> FireMontage;
@@ -212,19 +255,29 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Animation")  
     TObjectPtr<UBlendSpace> AimOffset; 
 
+    /** Crouched walking with this weapon. Empty uses the Anim Instance's default */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Animation")
+    TObjectPtr<UBlendSpace> CrouchBlendSpace;
+
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Animation") 
     bool bUseLeftHandIK = true; /** Untick for one-handed weapons */
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Animation", meta = (EditCondition = "bUseLeftHandIK"))
     FName LeftHandSocketName = TEXT("LeftHandIK");
 
-    /** Bigger turns than this fade out - the character is not facing the target */
+    /** The most the gun is turned towards the crosshair. Bigger gaps are capped, never switched off */
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Aim")
     float MaxAimCorrection = 20.f;
 
-    /** How quickly the correction fades in and out when it starts or stops being used */
+    /** How quickly the gun follows the correction. Higher is snappier, lower is smoother */
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Aim")
-    float AimCorrectionFadeSpeed = 10.f;
+    float AimCorrectionFadeSpeed = 20.f;
+
+    FQuat SmoothedAimCorrection = FQuat::Identity;
+
+    /** Deathmatch : reloads never run out. Pickups fill the magazine instead */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon")
+    bool bUnlimitedReserve = true;
 
     UPROPERTY(EditDefaultsOnly, Category = "Weapon")
     int32 StartingReserveAmmo = 90;

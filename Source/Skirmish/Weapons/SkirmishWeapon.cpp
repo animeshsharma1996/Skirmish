@@ -14,6 +14,7 @@
 #include "../SkirmishCharacter.h"
 #include "../Core/SkirmishLagCompensation.h"
 #include "Engine/DamageEvents.h"
+#include "GameFramework/PawnMovementComponent.h"
 
 ASkirmishWeapon::ASkirmishWeapon()
 {
@@ -72,6 +73,11 @@ void ASkirmishWeapon::BeginPlay()
     {
         BulletPool->Prewarm(BulletClass, BulletPoolSize);
     }
+
+    if (SprayPattern.Num() == 0)
+    {
+        BuildDefaultSprayPattern();
+    }
 }
 
 void ASkirmishWeapon::OnRep_Ammo()
@@ -102,7 +108,9 @@ void ASkirmishWeapon::NotifyAmmoChanged() const
     USkirmishEventSubsystem* SkirmishEvent = World->GetSubsystem<USkirmishEventSubsystem>();
     if (SkirmishEvent)
     {
-        SkirmishEvent->OnLocalAmmoChanged.Broadcast(Ammo, ReserveAmmo, bIsReloading);
+        // -1 tells the HUD the reserve never runs out
+        const int32 ShownReserve = bUnlimitedReserve ? -1 : ReserveAmmo;
+        SkirmishEvent->OnLocalAmmoChanged.Broadcast(Ammo, ShownReserve, bIsReloading);
     }
 }
 
@@ -132,8 +140,8 @@ void ASkirmishWeapon::Fire(const FVector& AimTarget, const FVector& ShotDirectio
     const FVector Start = Muzzle->GetComponentLocation();
     const FVector AimDirection = (AimTarget - Start).GetSafeNormal();
 
-    // Never trust the client : its direction must be inside this weapon's spread (plus the most a burst can add)
-    const float Spread = (bAiming ? AimSpread : HipSpread) + MaxBurstSpread;
+    // Never trust the client : its direction must be inside the furthest this weapon can ever shoot
+    const float Spread = GetMaxShotAngle(bAiming);
     const float Dot = FMath::Clamp(FVector::DotProduct(AimDirection, ShotDirection.GetSafeNormal()), -1.f, 1.f);
     const float Angle = FMath::RadiansToDegrees(FMath::Acos(Dot));
     const FVector Direction = Angle <= Spread + 1.f ? ShotDirection.GetSafeNormal() : AimDirection;
@@ -163,7 +171,8 @@ void ASkirmishWeapon::ApplyConfirmedHit(ASkirmishCharacter* HitCharacter, FName 
     const APawn* OwnerPawn = Cast<APawn>(GetOwner());
     UGameplayStatics::ApplyPointDamage(HitCharacter, Damage, ShotDirection, Hit, OwnerPawn ? OwnerPawn->GetController() : nullptr, this, nullptr);
 
-    OnWeaponHit.Broadcast(HitCharacter, HitLocation);
+    const bool bHeadshot = HitCharacter->GetHitZone(BoneName) == ESkirmishHitZone::Head;
+    OnWeaponHit.Broadcast(HitCharacter, HitLocation, bHeadshot);
 }
 
 float ASkirmishWeapon::GetBulletSpeed() const
@@ -254,10 +263,57 @@ bool ASkirmishWeapon::IsBurstOver() const
     return World->GetTimeSeconds() - LastLocalShotTime > RecoilResetTime;
 }
 
-float ASkirmishWeapon::GetBurstSpread() const
+void ASkirmishWeapon::BuildDefaultSprayPattern()
 {
-    const int32 ExtraShots = FMath::Max(ShotsInBurst - 1, 0);
-    return FMath::Min(ExtraShots * SpreadPerShot, MaxBurstSpread);
+    // Climbs straight up for the first shots, then sways left and right near the top
+    for (int32 Shot = 0; Shot < MagazineSize; Shot++)
+    {
+        const float Up = FMath::Min(Shot, 8) * 0.45f;
+        const float Side = Shot < 9 ? 0.f : FMath::Sin((Shot - 9) * 0.6f) * 1.2f;
+
+        SprayPattern.Add(FVector2D(Side, Up));
+    }
+}
+
+float ASkirmishWeapon::GetBaseSpread(bool bAiming) const
+{
+    float Spread = bAiming ? AimSpread : HipSpread;
+
+    const APawn* OwnerPawn = Cast<APawn>(GetOwner());
+
+    if (!OwnerPawn)
+    {
+        return Spread;
+    }
+
+    // Running and gunning misses, like Valorant
+    const float SpeedAlpha = FMath::Clamp(OwnerPawn->GetVelocity().Size2D() / FMath::Max(MovingSpreadSpeed, 1.f), 0.f, 1.f);
+    Spread += MovingSpread * SpeedAlpha;
+
+    const UPawnMovementComponent* MovementComponent = OwnerPawn->GetMovementComponent();
+
+    if (MovementComponent && MovementComponent->IsFalling())
+    {
+        Spread += AirSpread;
+    }
+
+    return Spread;
+}
+
+float ASkirmishWeapon::GetMaxShotAngle(bool bAiming) const
+{
+    // The furthest the pattern ever goes, plus every kind of spread at once
+    float Furthest = 0.f;
+
+    for (const FVector2D& Point : SprayPattern)
+    {
+        Furthest = FMath::Max(Furthest, static_cast<float>(Point.Size()));
+    }
+
+    const float PatternScale = bAiming ? AimPatternScale : HipPatternScale;
+    const float StillSpread = bAiming ? AimSpread : HipSpread;
+
+    return Furthest * PatternScale + StillSpread + MovingSpread + AirSpread + PatternJitter;
 }
 
 FVector ASkirmishWeapon::GetShotDirection(const FVector& AimTarget, bool bAiming) const
@@ -269,10 +325,23 @@ FVector ASkirmishWeapon::GetShotDirection(const FVector& AimTarget, bool bAiming
 
     const FVector AimDirection = (AimTarget - Muzzle->GetComponentLocation()).GetSafeNormal();
 
-    // The first shot uses the weapon's tightest spread - every shot in a burst adds a little
-    const float Spread = (bAiming ? AimSpread : HipSpread) + GetBurstSpread();
+    // Shot 1 uses the first point. Past the end of the list, the last point repeats
+    FVector2D PatternOffset = FVector2D::ZeroVector;
 
-    return FMath::VRandCone(AimDirection, FMath::DegreesToRadians(Spread));
+    if (SprayPattern.Num() > 0)
+    {
+        const int32 PatternIndex = FMath::Clamp(ShotsInBurst - 1, 0, SprayPattern.Num() - 1);
+        PatternOffset = SprayPattern[PatternIndex] * (bAiming ? AimPatternScale : HipPatternScale);
+    }
+
+    // Turn the aim right by X degrees and up by Y degrees
+    const FRotator AimRotation = AimDirection.Rotation();
+    const FRotator ShotRotation(AimRotation.Pitch + PatternOffset.Y, AimRotation.Yaw + PatternOffset.X, 0.f);
+
+    const float Jitter = ShotsInBurst > 1 ? PatternJitter : 0.f;
+    const float Spread = GetBaseSpread(bAiming) + Jitter;
+
+    return FMath::VRandCone(ShotRotation.Vector(), FMath::DegreesToRadians(Spread));
 }
 
 void ASkirmishWeapon::PlayLocalFireEffects(const FVector& ShotDirection, int32 ShotId)
@@ -309,6 +378,10 @@ void ASkirmishWeapon::PlayFireEffects(const FVector& ShotDirection, int32 ShotId
     {
         UGameplayStatics::PlaySoundAtLocation(this, FireSound, Start);
     }
+
+    // Only the shooter's own copy of the shot has a shot id
+    const bool bMyShot = ShotId != INDEX_NONE;
+    const bool bShowTracer = bMyShot ? bTracerForMe : bTracerForOthers;
 
     if (bShowTracer)
     {
@@ -376,6 +449,9 @@ void ASkirmishWeapon::SpawnTracer(const FVector& Start, const FVector& Direction
     }
 
     Tracer->SetVariableFloat(TEXT("TracerLifetime"), Lifetime);
+    Tracer->SetVariableVec2(TEXT("TracerSize"), FVector2D(TracerWidth, TracerLength));
+    Tracer->SetVariableVec3(TEXT("TracerVelocity"), FVector(TracerSpeed, 0.f, 0.f));
+    Tracer->SetVariableLinearColor(TEXT("TracerColour"), TracerColour);
     Tracer->Activate(true);
 }
 
@@ -400,13 +476,23 @@ void ASkirmishWeapon::AddAmmo(int32 Amount)
         return;
     }
 
-    ReserveAmmo = FMath::Min(ReserveAmmo + Amount, MaxReserveAmmo);
+    if (bUnlimitedReserve)
+    {
+        // The reserve is endless, so a pickup tops up the magazine
+        Ammo = FMath::Min(Ammo + Amount, MagazineSize);
+    }
+    else
+    {
+        ReserveAmmo = FMath::Min(ReserveAmmo + Amount, MaxReserveAmmo);
+    }
+
     NotifyAmmoChanged();
 }
 
 bool ASkirmishWeapon::CanReload() const
 {
-    return !bIsReloading && Ammo < MagazineSize && ReserveAmmo > 0;
+    const bool bHasReserve = bUnlimitedReserve || ReserveAmmo > 0;
+    return !bIsReloading && Ammo < MagazineSize && bHasReserve;
 }
 
 void ASkirmishWeapon::StartReload()
@@ -427,10 +513,15 @@ void ASkirmishWeapon::StartReload()
 void ASkirmishWeapon::FinishReload()
 {
     const int32 Needed = MagazineSize - Ammo;
-    const int32 Taken = FMath::Min(Needed, ReserveAmmo);
+    const int32 Taken = bUnlimitedReserve ? Needed : FMath::Min(Needed, ReserveAmmo);
 
     Ammo += Taken;
-    ReserveAmmo -= Taken;
+
+    if (!bUnlimitedReserve)
+    {
+        ReserveAmmo -= Taken;
+    }
+
     bIsReloading = false;
     NotifyAmmoChanged();
 }
@@ -479,11 +570,14 @@ void ASkirmishWeapon::UpdateAimCorrection(const FVector& AimTarget, float DeltaS
     FQuat AimCorrection = FQuat::FindBetweenNormals(MuzzleForward, ToTarget);
     const float Angle = FMath::RadiansToDegrees(AimCorrection.GetAngle());
 
-    const bool bCanCorrect = Angle <= MaxAimCorrection;
-    AimCorrectionAlpha = FMath::FInterpTo(AimCorrectionAlpha, bCanCorrect ? 1.f : 0.f, DeltaSeconds, AimCorrectionFadeSpeed);
-
+    // Never switch the correction off when the angle gets large : that made the gun pop up and down when
+    // looking up or down quickly. It is only capped at MaxAimCorrection, so it changes smoothly.
     const float Limit = Angle > MaxAimCorrection ? MaxAimCorrection / Angle : 1.f;
-    AimCorrection = FQuat::Slerp(FQuat::Identity, AimCorrection, Limit * AimCorrectionAlpha);
+    const FQuat TargetCorrection = FQuat::Slerp(FQuat::Identity, AimCorrection, Limit);
+
+    // Eased a little, so a fast flick does not snap the gun
+    SmoothedAimCorrection = FQuat::Slerp(SmoothedAimCorrection, TargetCorrection, FMath::Clamp(DeltaSeconds * AimCorrectionFadeSpeed, 0.f, 1.f));
+    AimCorrection = SmoothedAimCorrection;
 
     const FQuat HandRotation = HandTransform.GetRotation();
     AimPivot->SetRelativeLocationAndRotation(FVector::ZeroVector, HandRotation.Inverse() * AimCorrection * HandRotation);

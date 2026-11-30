@@ -6,6 +6,9 @@
 #include "Online/SkirmishSessionSubsystem.h"
 #include "GameFramework/GameSession.h"
 #include "SkirmishCharacter.h"
+#include "Actors/SkirmishPickup.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerStart.h"
 
 ASkirmishGameMode::ASkirmishGameMode()
 {
@@ -18,6 +21,9 @@ ASkirmishGameMode::ASkirmishGameMode()
 void ASkirmishGameMode::BeginPlay()
 {
     Super::BeginPlay();
+
+    // A different set of outline colours every match
+    OutlineHue = FMath::FRand();
 
     EnterPhase(ESkirmishMatchPhase::Warmup);
     GetWorldTimerManager().SetTimer(MatchTimer, this, &ASkirmishGameMode::TickMatchTimer, 1.f, true);
@@ -50,16 +56,18 @@ void ASkirmishGameMode::RestartPlayer(AController* NewPlayer)
     {
         SkirmishCharacter->SetSkinMaterial(PlayerState->GetSkinMaterial());
 
-        // Team games get a Red or Blue outline, All vs All gets none
-        UMaterialInterface* OutlineMaterial = nullptr;
+        // Team games : the team's outline as it is. All vs All : the player's own colour
+        UMaterialInterface* NewOutline = AllVsAllOutlineMaterial;
+        FLinearColor NewColour = PlayerState->GetOutlineColour();
         const int32 Team = PlayerState->GetTeamIndex();
 
-        if (IsTeamGame() && TeamOutlineMaterials.IsValidIndex(Team))
+        if (IsTeamGame())
         {
-            OutlineMaterial = TeamOutlineMaterials[Team];
+            NewOutline = TeamOutlineMaterials.IsValidIndex(Team) ? TeamOutlineMaterials[Team].Get() : nullptr;
+            NewColour = FLinearColor::Transparent;
         }
 
-        SkirmishCharacter->SetOutlineMaterial(OutlineMaterial);
+        SkirmishCharacter->SetOutline(NewOutline, NewColour);
     }
 }
 
@@ -120,8 +128,12 @@ void ASkirmishGameMode::PlayerEliminated(APawn* Victim, AController* VictimContr
 
     if (Victim)
     {
+        SpawnEliminationPickup(Victim->GetActorLocation());
+
         Victim->DetachFromControllerPendingDestroy();
-        Victim->SetLifeSpan(5.f);
+
+        // The body vanishes at once, but stays a moment so the last health update and hit marker arrive
+        Victim->SetLifeSpan(1.f);
     }
 
     if (VictimController)
@@ -333,14 +345,10 @@ void ASkirmishGameMode::GenericPlayerInitialization(AController* NewPlayer)
         return;
     }
 
-    // All vs All : the Week 4 colour per player
+    // All vs All : every player gets their own outline colour
     SkirmishPlayerState->SetTeamIndex(INDEX_NONE);
-
-    if (SkinMaterials.Num() > 0 && SkinMaterials[SkinCount % SkinMaterials.Num()])
-    {
-        SkirmishPlayerState->SetSkinMaterial(SkinMaterials[SkinCount % SkinMaterials.Num()]);
-        SkinCount++;
-    }
+    SkirmishPlayerState->SetSkinMaterial(nullptr);
+    SkirmishPlayerState->SetOutlineColour(PickOutlineColour());
 }
 
 void ASkirmishGameMode::Logout(AController* Exiting)
@@ -360,7 +368,6 @@ void ASkirmishGameMode::Logout(AController* Exiting)
         SkirmishGameState->WinningTeam = INDEX_NONE;
     }
 
-    SkinCount = 0;
     EnterPhase(ESkirmishMatchPhase::Warmup);
 }
 
@@ -428,3 +435,133 @@ void ASkirmishGameMode::EndTeamMatch(int32 WinningTeam)
     EnterPhase(ESkirmishMatchPhase::MatchOver);
 }
 
+void ASkirmishGameMode::SpawnEliminationPickup(const FVector& Location)
+{
+    UWorld* World = GetWorld();
+
+    if (!World || !EliminationPickupClass)
+    {
+        return;
+    }
+
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+    // A little above the body, so its physics drops it onto the floor
+    ASkirmishPickup* SkirmishPickup = World->SpawnActor<ASkirmishPickup>(EliminationPickupClass, Location + FVector(0.f, 0.f, 50.f), FRotator::ZeroRotator, Params);
+
+    if (SkirmishPickup)
+    {
+        SkirmishPickup->SetLifeSpan(EliminationPickupLifetime);
+    }
+}
+
+FLinearColor ASkirmishGameMode::PickOutlineColour()
+{
+    // The golden ratio spreads the hues evenly around the colour wheel
+    OutlineHue = FMath::Fmod(OutlineHue + 0.618034f, 1.f);
+
+    // HSV : hue in degrees, then saturation and value
+    return FLinearColor(OutlineHue * 360.f, 0.85f, 1.f).HSVToLinearRGB();
+}
+
+AActor* ASkirmishGameMode::ChoosePlayerStart_Implementation(AController* Player)
+{
+    UWorld* World = GetWorld();
+
+    if (!World)
+    {
+        return Super::ChoosePlayerStart_Implementation(Player);
+    }
+
+    // Where the eyes of every living enemy of this player are
+    TArray<FVector> EnemyEyes;
+
+    for (TActorIterator<ASkirmishCharacter> It(World); It; ++It)
+    {
+        ASkirmishCharacter* SkirmishCharacter = *It;
+        AController* OtherController = SkirmishCharacter ? SkirmishCharacter->GetController() : nullptr;
+
+        if (!SkirmishCharacter || SkirmishCharacter->IsDead() || !OtherController || OtherController == Player)
+        {
+            continue;
+        }
+
+        if (CanDamage(Player, OtherController))
+        {
+            EnemyEyes.Add(SkirmishCharacter->GetPawnViewLocation());
+        }
+    }
+
+    TArray<TPair<APlayerStart*, float>> ScoredStarts;
+
+    for (TActorIterator<APlayerStart> It(World); It; ++It)
+    {
+        APlayerStart* PlayerStart = *It;
+
+        if (!PlayerStart || IsStartBlocked(PlayerStart->GetActorLocation()))
+        {
+            continue;
+        }
+
+        ScoredStarts.Add(TPair<APlayerStart*, float>(PlayerStart, ScoreStart(PlayerStart->GetActorLocation(), EnemyEyes)));
+    }
+
+    if (ScoredStarts.Num() == 0)
+    {
+        return Super::ChoosePlayerStart_Implementation(Player);
+    }
+
+    // Best first, then one of the best few at random
+    ScoredStarts.Sort([](const TPair<APlayerStart*, float>& A, const TPair<APlayerStart*, float>& B)
+    {
+        return A.Value > B.Value;
+    });
+
+    const int32 Choices = FMath::Clamp(SpawnChoices, 1, ScoredStarts.Num());
+    return ScoredStarts[FMath::RandRange(0, Choices - 1)].Key;
+}
+
+float ASkirmishGameMode::ScoreStart(const FVector& Location, const TArray<FVector>& EnemyEyes) const
+{
+    UWorld* World = GetWorld();
+
+    // Nobody to avoid : any start is as good as another
+    if (!World || EnemyEyes.Num() == 0)
+    {
+        return FMath::FRand();
+    }
+
+    // Roughly where the new player's head will be
+    const FVector StartEyes = Location + FVector(0.f, 0.f, 60.f);
+
+    float NearestDistance = TNumericLimits<float>::Max();
+    bool bSeen = false;
+
+    for (const FVector& Eyes : EnemyEyes)
+    {
+        NearestDistance = FMath::Min(NearestDistance, static_cast<float>(FVector::Dist(Eyes, Location)));
+
+        // Nothing in the way : that enemy would see you appear
+        if (!World->LineTraceTestByChannel(Eyes, StartEyes, ECC_Visibility))
+        {
+            bSeen = true;
+        }
+    }
+
+    return bSeen ? NearestDistance * SeenStartPenalty : NearestDistance;
+}
+
+bool ASkirmishGameMode::IsStartBlocked(const FVector& Location) const
+{
+    UWorld* World = GetWorld();
+
+    if (!World)
+    {
+        return false;
+    }
+
+    // The same size as a character's capsule
+    const FCollisionShape Capsule = FCollisionShape::MakeCapsule(42.f, 96.f);
+    return World->OverlapAnyTestByObjectType(Location, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), Capsule);
+}

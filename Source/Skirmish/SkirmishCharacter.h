@@ -19,6 +19,10 @@ class UTextRenderComponent;
 class UMaterialInterface;
 class ASkirmishWeapon;
 class USkirmishEventSubsystem;
+class UNiagaraSystem;
+class USoundBase;
+class UAudioComponent;
+class UMaterialInstanceDynamic;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 
@@ -39,17 +43,21 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<USkeletalMeshComponent> VisualMesh;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
+	//////UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Components", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UCameraComponent> FirstPersonCamera;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<USkirmishLagCompensation> LagCompensation;
 
 	UFUNCTION(Client, Unreliable)
-	void ClientShowHitMarker(bool bKill);
+	void ClientShowHitMarker(bool bKill, bool bHeadshot);
 
 	UFUNCTION(Client, Unreliable)
 	void ClientShowDamageDirection(FVector_NetQuantize SourceLocation);
+
+	/** A headshot on this character : everyone nearby hears it, except the shooter (their HUD plays its own) */
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastHeadshotSound(FVector_NetQuantize Location, APawn* Shooter);
 
 	UFUNCTION(BlueprintCallable, Category = "Input")
 	virtual void DoMove(float Right, float Forward);
@@ -74,7 +82,8 @@ public:
 	virtual bool IsAiming() const override { return bIsAiming; }
 
 	void SetSkinMaterial(UMaterialInterface* NewMaterial);
-	void SetOutlineMaterial(UMaterialInterface* NewMaterial);
+	void SetOutline(UMaterialInterface* NewMaterial, const FLinearColor& NewColour);
+	ESkirmishHitZone GetHitZone(FName BoneName) const;
 	void Heal(int32 Amount);
 	bool IsDead() const { return Health <= 0.f; }
 	void GiveWeapon(TSubclassOf<ASkirmishWeapon> WeaponClass);
@@ -103,6 +112,12 @@ protected:
 	UPROPERTY(EditAnywhere, Category="Input")
 	UInputAction* MouseLookAction;
 
+	UPROPERTY(EditAnywhere, Category="Input")
+	UInputAction* CrouchAction;
+
+	UPROPERTY(EditAnywhere, Category="Input")
+	UInputAction* WalkAction;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Input", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UInputAction> FireAction;
 
@@ -125,11 +140,29 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_OutlineMaterial)
 	TObjectPtr<UMaterialInterface> OutlineMaterial;
 
+	/** Alpha 0 uses the material as it is (the team outlines) */
+	UPROPERTY(ReplicatedUsing = OnRep_OutlineMaterial)
+	FLinearColor OutlineColour = FLinearColor::Transparent;
+
+	/** The colour parameter in your outline material */
+	UPROPERTY(EditDefaultsOnly, Category = "Outline")
+	FName OutlineColourParameter = TEXT("TeamColour");
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> OutlineInstance;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Aiming")
 	float WalkSpeed = 500.f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aiming")
 	float AimWalkSpeed = 250.f;
+
+	/** Holding Shift : slow and silent, like Valorant */
+	UPROPERTY(EditDefaultsOnly, Category = "Movement")
+	float ShiftWalkSpeed = 250.f;
+
+	UPROPERTY(ReplicatedUsing = OnRep_IsWalking, VisibleAnywhere, Category = "Movement")
+	bool bIsWalking = false;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aiming")
 	float DefaultFOV = 90.f;
@@ -143,7 +176,7 @@ protected:
 	UPROPERTY(ReplicatedUsing = OnRep_IsAiming, VisibleAnywhere, Category = "Aiming")
 	bool bIsAiming = false;
 
-	UPROPERTY(ReplicatedUsing = OnRep_Health, VisibleAnywhere, Category = "Health")
+	UPROPERTY(ReplicatedUsing = OnRep_Health, EditAnywhere, Category = "Health")
 	float Health = 100.f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Health")
@@ -181,33 +214,117 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Camera")
 	TArray<FName> FirstPersonHiddenBones = { TEXT("head") };
 
-	/** First person : the camera follows this bone, so it sees the same hold as third person */
+	/** First person : from the eye point to the camera, turned with the view (X forward, Z up) */
 	UPROPERTY(EditDefaultsOnly, Category = "Camera")
-	FName FirstPersonCameraBone = TEXT("head");
+	FVector FirstPersonEyeOffset = FVector(12.f, 0.f, 0.f);
 
-	/** First person : from the bone to the eyes, turned with the view (X forward, Z up) */
+	/** From the feet to the eyes */
 	UPROPERTY(EditDefaultsOnly, Category = "Camera")
-	FVector FirstPersonEyeOffset = FVector(10.f, 0.f, 8.f);
+	float StandingEyeHeight = 160.f;
+
+	/** First person : a socket or bone on the body mesh the camera rides on (e.g. hand_r or WeaponSocket).
+	 *  None : the camera rides on the capsule at eye height. With a socket, the gun is fixed on screen,
+	 *  so the hand steadying is switched off */
+	UPROPERTY(EditAnywhere, Category = "Camera")
+	FName FirstPersonCameraSocket = NAME_None;
+
+	/** Only used with a socket. Location : from the socket, in the view's space (X forward, Y right, Z up).
+	 *  Rotation : added on top of where you look (0 looks straight where you aim). Can be tuned live while playing */
+	UPROPERTY(EditAnywhere, Category = "Camera")
+	FTransform FirstPersonCameraSocketTransform = FTransform(FVector(-35.f, 0.f, 15.f));
+
+	/** Only used with a socket. Extra offset added as you look down, full at straight down : X forward, Y right, Z up
+	 *  (turns with you, but not with the pitch). Moves the camera out of the arm and chest when you look at your feet */
+	UPROPERTY(EditAnywhere, Category = "Camera")
+	FVector FirstPersonCameraLookDownOffset = FVector(15.f, 0.f, 10.f);
+
+	/** The gun never points at anything closer than this, so walls and players right in front do not tilt it */
+	UPROPERTY(EditDefaultsOnly, Category = "Weapon")
+	float MinWeaponAimDistance = 1500.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Camera")
+	float CrouchingEyeHeight = 138.f; // Matches the steady crouch pose, so the view sits behind the arms, not under them
+
+	/** How fast the eyes move between the two heights. High is snappy, like Valorant */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera")
+	float EyeHeightInterpSpeed = 25.f;
+
+	float CurrentEyeHeight = 160.f;
+	FVector CameraBoomBaseLocation = FVector::ZeroVector;
+
+	void StartCrouch();
+	void StopCrouch();
+	void UpdateEyeHeight(float DeltaSeconds);
+	float GetFeetZ() const;
+
+	/** First person : how much of the hands' quick bob is cancelled. 0 is none, 1 is all */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera", meta = (ClampMin = "0", ClampMax = "1"))
+	float HandStabilisation = 0.85f;
+
+	/** How fast the filtered hand follows the real one. Lower lets fewer moves through */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera")
+	float HandFollowSpeed = 6.f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Camera")
+	FName HandBoneName = TEXT("hand_r");
+
+	FVector SmoothedHandInView = FVector::ZeroVector;
+	FQuat SmoothedHandRotationInView = FQuat::Identity;
+	FVector HandOffset = FVector::ZeroVector;
+	FQuat HandRotationOffset = FQuat::Identity;
+	FVector VisualMeshBaseLocation = FVector::ZeroVector;
+	FRotator VisualMeshBaseRotation = FRotator::ZeroRotator;
+
+	void UpdateHandStabilisation(float DeltaSeconds);
+
+	/** Runs right after the visual mesh has animated this frame, so the steadying uses this frame's bones, not last frame's */
+	void OnVisualMeshBonesFinalized();
 
 	void UpdateFirstPersonCamera();
 
+	/** Plays where the body vanishes. Optional */
 	UPROPERTY(EditDefaultsOnly, Category = "Death")
-	TArray<TObjectPtr<UAnimMontage>> FrontDeathMontages;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Death")
-	TArray<TObjectPtr<UAnimMontage>> BackDeathMontages;
+	TObjectPtr<UNiagaraSystem> DeathEffect;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Death")
-	TArray<TObjectPtr<UAnimMontage>> LeftDeathMontages;
+	TObjectPtr<USoundBase> DeathSound;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Death")
-	TArray<TObjectPtr<UAnimMontage>> RightDeathMontages;
+	/** One looping footsteps sound. It plays while running on the ground and fades out otherwise. Tick Looping on the sound */
+	UPROPERTY(EditDefaultsOnly, Category = "Audio")
+	TObjectPtr<USoundBase> FootstepLoopSound;
 
-	UPROPERTY(Replicated)
-	ESkirmishHitDirection DeathDirection = ESkirmishHitDirection::Front;
+	/** Slower than this is silent, so walking (Shift) and crouching make no noise */
+	UPROPERTY(EditDefaultsOnly, Category = "Audio")
+	float FootstepMinSpeed = 300.f;
 
-	UPROPERTY(Replicated)
-	uint8 DeathVariant = 0;
+	UPROPERTY()
+	TObjectPtr<UAudioComponent> FootstepAudio;
+
+	bool bFootstepsPlaying = false;
+
+	void UpdateFootsteps();
+
+	/** The 3D headshot sound other players hear. Give it an attenuation so it fades with distance */
+	UPROPERTY(EditDefaultsOnly, Category = "Audio")
+	TObjectPtr<USoundBase> HeadshotWorldSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Spawn")
+	float SpawnProtectionTime = 1.5f;
+
+	/** Drawn over the body while protected, in place of the outline */
+	UPROPERTY(EditDefaultsOnly, Category = "Spawn")
+	TObjectPtr<UMaterialInterface> SpawnProtectionMaterial;
+
+	UPROPERTY(ReplicatedUsing = OnRep_SpawnProtected)
+	bool bSpawnProtected = false;
+
+	FTimerHandle SpawnProtectionTimer;
+
+	void StartSpawnProtection();
+	void EndSpawnProtection();
+
+	UFUNCTION()
+	void OnRep_SpawnProtected();
 
 	UFUNCTION()
 	void PlayFireAnimation();
@@ -222,6 +339,9 @@ protected:
 	void ServerSetAiming(bool bNewAiming);
 
 	UFUNCTION(Server, Reliable)
+	void ServerSetWalking(bool bNewWalking);
+
+	UFUNCTION(Server, Reliable)
 	void ServerReload();
 
 	/** +1 for the next weapon, -1 for the previous one */
@@ -229,7 +349,7 @@ protected:
 	void ServerCycleWeapon(int8 Step);
 
 	UFUNCTION()
-	void HandleWeaponHit(AActor* HitActor, FVector Location);
+	void HandleWeaponHit(AActor* HitActor, FVector Location, bool bHeadshot);
 
 	UFUNCTION()
 	void OnRep_SkinMaterial();
@@ -246,6 +366,9 @@ protected:
 	UFUNCTION()
 	void OnRep_IsAiming();
 
+	UFUNCTION()
+	void OnRep_IsWalking();
+
 	void SpawnDefaultWeapon();
 	void AttachWeapon();
 	void ApplySkin();
@@ -255,8 +378,11 @@ protected:
 	void StartAiming();
 	void StopAiming();
 	void SetAiming(bool bNewAiming);
+	void StartWalking();
+	void StopWalking();
+	void SetWalking(bool bNewWalking);
 	void PlayWeaponMontage(UAnimMontage* Montage);
-	void ApplyAimingState();
+	void ApplyMovementSpeed();
 	void Fire();
 	void ApplyRecoil(const FRotator& Kick);
 	void RecoverRecoil(float DeltaSeconds);
@@ -269,9 +395,7 @@ protected:
 	void EquipWeapon(int32 Index);
 	void ToggleCameraMode();
 	void ApplyCameraMode(ESkirmishCameraMode NewMode);
-	void ChooseDeathAnimation(const AActor* DamageCauser);
 
-	UAnimMontage* GetDeathMontage() const;
 	UCameraComponent* GetActiveCamera() const;
 	FVector GetWeaponAimTarget() const;
 	FVector GetAimTarget() const;
@@ -289,7 +413,6 @@ protected:
 	void NotifyHealthChanged() const;
 	void UpdateAimBlocked();
 	FTimerHandle AutoFireTimer;
-	ESkirmishHitZone GetHitZone(FName BoneName) const;
 	bool IsBoneInZone(FName BoneName, const TArray<FName>& ZoneBones) const;
 	
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;

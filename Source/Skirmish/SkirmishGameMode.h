@@ -8,6 +8,8 @@
 #include "Core/SkirmishTypes.h"
 #include "SkirmishGameMode.generated.h"
 
+class ASkirmishPickup;
+
 UCLASS(abstract)
 class ASkirmishGameMode : public AGameModeBase
 {
@@ -25,10 +27,12 @@ public:
 
 	bool CanDamage(AController* InstigatorController, AController* VictimController) const;
 
-protected :
-	UPROPERTY(EditDefaultsOnly, Category = "Players")
-	TArray<TObjectPtr<UMaterialInterface>> SkinMaterials;
+	virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
 
+	/** Every respawn chooses a new start, instead of reusing the first one */
+	virtual bool ShouldSpawnAtStartSpot(AController* Player) override { return false; }
+
+protected :
 	UPROPERTY(EditDefaultsOnly, Category = "Players")
 	float RespawnDelay = 3.f;
 
@@ -59,9 +63,36 @@ protected :
 
 	void RespawnPlayer(TWeakObjectPtr<AController> Controller);
 
+	/** Dropped where a player is eliminated */
+	UPROPERTY(EditDefaultsOnly, Category = "Pickups")
+	TSubclassOf<ASkirmishPickup> EliminationPickupClass;
+
+	/** Seconds before an unclaimed pickup disappears */
+	UPROPERTY(EditDefaultsOnly, Category = "Pickups")
+	float EliminationPickupLifetime = 20.f;
+
+	void SpawnEliminationPickup(const FVector& Location);
+
+	/** One of this many best starts is picked at random */
+	UPROPERTY(EditDefaultsOnly, Category = "Spawning")
+	int32 SpawnChoices = 3;
+
+	/** Score multiplier for a start an enemy can see */
+	UPROPERTY(EditDefaultsOnly, Category = "Spawning")
+	float SeenStartPenalty = 0.25f;
+
+	float ScoreStart(const FVector& Location, const TArray<FVector>& EnemyEyes) const;
+	bool IsStartBlocked(const FVector& Location) const;
+
+	/** All vs All : the outline every player gets, in their own colour */
+	UPROPERTY(EditDefaultsOnly, Category = "Players")
+	TObjectPtr<UMaterialInterface> AllVsAllOutlineMaterial;
+
+	FLinearColor PickOutlineColour();
+
 private:
 	FTimerHandle MatchTimer;
-	int32 SkinCount = 0;
+	float OutlineHue = 0.f;
 	ESkirmishGameType GameType = ESkirmishGameType::AllVsAll;
 
 	bool IsTeamGame() const { return GameType == ESkirmishGameType::Team; }

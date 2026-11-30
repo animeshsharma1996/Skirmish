@@ -33,6 +33,7 @@ void USkirmishAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
     if (MovementComponent)
     {
         bIsFalling = MovementComponent->IsFalling();
+        bIsCrouching = MovementComponent->IsCrouching();
     }
 
     const FRotator AimRotation = OwnerPawn->GetBaseAimRotation();
@@ -44,16 +45,21 @@ void USkirmishAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
     {
         bIsAiming = WeaponHolder->IsAiming();
         bHasWeapon = WeaponHolder->GetCurrentWeapon() != nullptr;
-        bIsFirstPerson = WeaponHolder->IsFirstPerson();
+        // Only your own screen holds the upper body still. Everyone else sees the full walk.
+        bIsFirstPerson = WeaponHolder->IsFirstPerson() && OwnerPawn->IsLocallyControlled();
         UpdateWeaponAnimation(WeaponHolder);
         UpdateHandIK(WeaponHolder, DeltaSeconds);
     }
+
+    // One Blend Space for the Idle and Walk / Run states, so crouching needs no extra nodes in the graph
+    LocomotionBlendSpace = (bIsCrouching && CrouchBlendSpace) ? CrouchBlendSpace : MovementBlendSpace;
 }
 
 void USkirmishAnimInstance::UpdateWeaponAnimation(const IWeaponHolder* WeaponHolder)
 {
     MovementBlendSpace = DefaultMovementBlendSpace;
     AimOffset = DefaultAimOffset;
+    CrouchBlendSpace = DefaultCrouchBlendSpace;
 
     ASkirmishWeapon* Weapon = WeaponHolder ? WeaponHolder->GetCurrentWeapon() : nullptr;
 
@@ -70,6 +76,11 @@ void USkirmishAnimInstance::UpdateWeaponAnimation(const IWeaponHolder* WeaponHol
     if (Weapon->GetAimOffset())
     {
         AimOffset = Weapon->GetAimOffset();
+    }
+
+    if (Weapon->GetCrouchBlendSpace())
+    {
+        CrouchBlendSpace = Weapon->GetCrouchBlendSpace();
     }
 }
 

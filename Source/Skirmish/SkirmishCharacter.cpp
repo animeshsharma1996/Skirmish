@@ -20,6 +20,10 @@
 #include "Core/SkirmishPlayerState.h"
 #include "Core/SkirmishLagCompensation.h"
 #include "Core/SkirmishEventSubsystem.h"
+#include "NiagaraFunctionLibrary.h"
+#include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Components/AudioComponent.h"
 
 ASkirmishCharacter::ASkirmishCharacter()
 {
@@ -48,6 +52,12 @@ ASkirmishCharacter::ASkirmishCharacter()
 		Movement->MinAnalogWalkSpeed = 20.f;
 		Movement->BrakingDecelerationWalking = 2000.f;
 		Movement->BrakingDecelerationFalling = 1500.0f;
+
+		// Crouching is built in : it only has to be switched on
+		Movement->GetNavAgentPropertiesRef().bCanCrouch = true;
+		Movement->SetCrouchedHalfHeight(60.f);
+		Movement->MaxWalkSpeedCrouched = 200.f;
+		Movement->bCanWalkOffLedgesWhenCrouching = true;
 	}
 
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
@@ -138,9 +148,28 @@ void ASkirmishCharacter::BeginPlay()
 		}
 
 		EquipWeapon(0);
+		StartSpawnProtection();
 	}
 
 	NotifyHealthChanged();
+
+	if (CameraBoom)
+	{
+		CameraBoomBaseLocation = CameraBoom->GetRelativeLocation();
+	}
+
+	if (VisualMesh)
+	{
+		VisualMeshBaseLocation = VisualMesh->GetRelativeLocation();
+		VisualMeshBaseRotation = VisualMesh->GetRelativeRotation();
+
+		// Steady the hands after the animation has run, never before : before, the bones are a frame old and the gun jitters
+		VisualMesh->RegisterOnBoneTransformsFinalizedDelegate(FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this, &ASkirmishCharacter::OnVisualMeshBonesFinalized));
+	}
+
+	CurrentEyeHeight = StandingEyeHeight;
+
+
 }
 
 void ASkirmishCharacter::Tick(float DeltaSeconds)
@@ -157,6 +186,7 @@ void ASkirmishCharacter::Tick(float DeltaSeconds)
 			ApplyCameraMode(CameraMode);
 		}
 
+		UpdateEyeHeight(DeltaSeconds);
 		UpdateFirstPersonCamera();
 
 		UCameraComponent* ActiveCamera = GetActiveCamera();
@@ -170,6 +200,8 @@ void ASkirmishCharacter::Tick(float DeltaSeconds)
 		RecoverRecoil(DeltaSeconds);
 		UpdateAimBlocked();
 	}
+
+	UpdateFootsteps();
 
 	if (CurrentWeapon && GetNetMode() != NM_DedicatedServer) // Cosmetic, so a dedicated server skips it
 	{
@@ -194,6 +226,10 @@ void ASkirmishCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 		EnhancedInputComponent->BindAction(ReloadAction, ETriggerEvent::Started, this, &ASkirmishCharacter::Reload);
 		EnhancedInputComponent->BindAction(CycleWeaponAction, ETriggerEvent::Triggered, this, &ASkirmishCharacter::CycleWeapon);
 		EnhancedInputComponent->BindAction(ToggleCameraAction, ETriggerEvent::Started, this, &ASkirmishCharacter::ToggleCameraMode);
+		EnhancedInputComponent->BindAction(CrouchAction, ETriggerEvent::Started, this, &ASkirmishCharacter::StartCrouch);
+		EnhancedInputComponent->BindAction(CrouchAction, ETriggerEvent::Completed, this, &ASkirmishCharacter::StopCrouch);
+		EnhancedInputComponent->BindAction(WalkAction, ETriggerEvent::Started, this, &ASkirmishCharacter::StartWalking);
+		EnhancedInputComponent->BindAction(WalkAction, ETriggerEvent::Completed, this, &ASkirmishCharacter::StopWalking);
 	}
 	else
 	{
@@ -228,9 +264,10 @@ void ASkirmishCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 	DOREPLIFETIME(ASkirmishCharacter, Health);
 	DOREPLIFETIME(ASkirmishCharacter, CurrentWeapon);
 	DOREPLIFETIME_CONDITION(ASkirmishCharacter, bIsAiming, COND_SkipOwner);
+	DOREPLIFETIME_CONDITION(ASkirmishCharacter, bIsWalking, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(ASkirmishCharacter, Weapons, COND_OwnerOnly);
-	DOREPLIFETIME(ASkirmishCharacter, DeathDirection);
-	DOREPLIFETIME(ASkirmishCharacter, DeathVariant);
+	DOREPLIFETIME(ASkirmishCharacter, OutlineColour);
+	DOREPLIFETIME(ASkirmishCharacter, bSpawnProtected);
 }
 
 void ASkirmishCharacter::Move(const FInputActionValue& Value)
@@ -305,7 +342,7 @@ void ASkirmishCharacter::ApplySkin()
 	}
 }
 
-void ASkirmishCharacter::SetOutlineMaterial(UMaterialInterface* NewMaterial)
+void ASkirmishCharacter::SetOutline(UMaterialInterface* NewMaterial, const FLinearColor& NewColour)
 {
 	if (!HasAuthority())
 	{
@@ -313,6 +350,7 @@ void ASkirmishCharacter::SetOutlineMaterial(UMaterialInterface* NewMaterial)
 	}
 
 	OutlineMaterial = NewMaterial;
+	OutlineColour = NewColour;
 	ApplyOutline(); // OnRep_OutlineMaterial does not run on the server
 }
 
@@ -330,7 +368,61 @@ void ASkirmishCharacter::ApplyOutline()
 		return;
 	}
 
-	DisplayMesh->SetOverlayMaterial(OutlineMaterial);
+	// Spawn protection shows over everything else
+	if (bSpawnProtected && SpawnProtectionMaterial)
+	{
+		DisplayMesh->SetOverlayMaterial(SpawnProtectionMaterial);
+		return;
+	}
+
+	if (!OutlineMaterial || OutlineColour.A <= 0.f)
+	{
+		DisplayMesh->SetOverlayMaterial(OutlineMaterial);
+		return;
+	}
+
+	// One instance per character, so each can have its own colour
+	if (!OutlineInstance || OutlineInstance->Parent != OutlineMaterial)
+	{
+		OutlineInstance = UMaterialInstanceDynamic::Create(OutlineMaterial, this);
+	}
+
+	if (OutlineInstance)
+	{
+		OutlineInstance->SetVectorParameterValue(OutlineColourParameter, OutlineColour);
+	}
+
+	DisplayMesh->SetOverlayMaterial(OutlineInstance);
+}
+
+void ASkirmishCharacter::StartSpawnProtection()
+{
+	if (SpawnProtectionTime <= 0.f)
+	{
+		return;
+	}
+
+	bSpawnProtected = true;
+	ApplyOutline(); // OnRep_SpawnProtected does not run on the server
+
+	GetWorldTimerManager().SetTimer(SpawnProtectionTimer, this, &ASkirmishCharacter::EndSpawnProtection, SpawnProtectionTime, false);
+}
+
+void ASkirmishCharacter::EndSpawnProtection()
+{
+	if (!HasAuthority() || !bSpawnProtected)
+	{
+		return;
+	}
+
+	GetWorldTimerManager().ClearTimer(SpawnProtectionTimer);
+	bSpawnProtected = false;
+	ApplyOutline();
+}
+
+void ASkirmishCharacter::OnRep_SpawnProtected()
+{
+	ApplyOutline();
 }
 
 USkeletalMeshComponent* ASkirmishCharacter::GetDisplayMesh() const
@@ -434,7 +526,7 @@ void ASkirmishCharacter::SetAiming(bool bNewAiming)
 	}
 
 	bIsAiming = bNewAiming;
-	ApplyAimingState();
+	ApplyMovementSpeed();
 
 	if (!HasAuthority())
 	{
@@ -445,20 +537,75 @@ void ASkirmishCharacter::SetAiming(bool bNewAiming)
 void ASkirmishCharacter::ServerSetAiming_Implementation(bool bNewAiming)
 {
 	bIsAiming = bNewAiming;
-	ApplyAimingState();
+	ApplyMovementSpeed();
 }
 
 void ASkirmishCharacter::OnRep_IsAiming()
 {
-	ApplyAimingState();
+	ApplyMovementSpeed();
 }
 
-void ASkirmishCharacter::ApplyAimingState()
+void ASkirmishCharacter::StartWalking()
 {
-	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	SetWalking(true);
+}
+
+void ASkirmishCharacter::StopWalking()
+{
+	SetWalking(false);
+}
+
+void ASkirmishCharacter::SetWalking(bool bNewWalking)
+{
+	if (IsDead())
 	{
-		Movement->MaxWalkSpeed = bIsAiming ? AimWalkSpeed : WalkSpeed;
+		return;
 	}
+
+	// Predicted : the owner slows down at once, the server follows
+	bIsWalking = bNewWalking;
+	ApplyMovementSpeed();
+
+	if (!HasAuthority())
+	{
+		ServerSetWalking(bNewWalking);
+	}
+}
+
+void ASkirmishCharacter::ServerSetWalking_Implementation(bool bNewWalking)
+{
+	bIsWalking = bNewWalking;
+	ApplyMovementSpeed();
+}
+
+void ASkirmishCharacter::OnRep_IsWalking()
+{
+	ApplyMovementSpeed();
+}
+
+void ASkirmishCharacter::ApplyMovementSpeed()
+{
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+
+	if (!Movement)
+	{
+		return;
+	}
+
+	// The slowest of everything that applies. Crouching uses Max Walk Speed Crouched on its own
+	float NewSpeed = WalkSpeed;
+
+	if (bIsAiming)
+	{
+		NewSpeed = FMath::Min(NewSpeed, AimWalkSpeed);
+	}
+
+	if (bIsWalking)
+	{
+		NewSpeed = FMath::Min(NewSpeed, ShiftWalkSpeed);
+	}
+
+	Movement->MaxWalkSpeed = NewSpeed;
 }
 
 FVector ASkirmishCharacter::GetWeaponAimTarget() const
@@ -466,7 +613,24 @@ FVector ASkirmishCharacter::GetWeaponAimTarget() const
 	// The owner knows exactly what is under the crosshair
 	if (IsLocallyControlled())
 	{
-		return GetAimTarget();
+		const UCameraComponent* ActiveCamera = GetActiveCamera();
+		const FVector AimTarget = GetAimTarget();
+
+		if (!ActiveCamera)
+		{
+			return AimTarget;
+		}
+
+		// Something close in front (a wall, a player) : aim at a point further along the same line,
+		// so the gun keeps its angle instead of tilting towards it
+		const FVector CameraLocation = ActiveCamera->GetComponentLocation();
+
+		if (FVector::Dist(CameraLocation, AimTarget) < MinWeaponAimDistance)
+		{
+			return CameraLocation + ActiveCamera->GetForwardVector() * MinWeaponAimDistance;
+		}
+
+		return AimTarget;
 	}
 
 	// Everyone else : a point far along where this player is looking
@@ -502,19 +666,169 @@ FVector ASkirmishCharacter::GetAimTarget() const
 	return End;
 }
 
-void ASkirmishCharacter::UpdateFirstPersonCamera()
+void ASkirmishCharacter::StartCrouch()
 {
-	USkeletalMeshComponent* DisplayMesh = GetDisplayMesh();
-
-	if (!FirstPersonCamera || !DisplayMesh || !IsFirstPerson())
+	if (IsDead())
 	{
 		return;
 	}
 
-	// The eyes ride on the head, so looking down or up shows the same hold as third person.
-	// A hidden bone is scaled to zero, but it still has a location
-	const FVector HeadLocation = DisplayMesh->GetBoneLocation(FirstPersonCameraBone);
-	FirstPersonCamera->SetWorldLocation(HeadLocation + GetControlRotation().RotateVector(FirstPersonEyeOffset));
+	Crouch();
+}
+
+void ASkirmishCharacter::StopCrouch()
+{
+	// Under a low ceiling the character stays crouched until there is room
+	UnCrouch();
+}
+
+float ASkirmishCharacter::GetFeetZ() const
+{
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+
+	if (!Capsule)
+	{
+		return GetActorLocation().Z;
+	}
+
+	// The capsule shrinks when crouching, but the feet stay on the floor
+	return GetActorLocation().Z - Capsule->GetScaledCapsuleHalfHeight();
+}
+
+void ASkirmishCharacter::UpdateEyeHeight(float DeltaSeconds)
+{
+	const float TargetEyeHeight = bIsCrouched ? CrouchingEyeHeight : StandingEyeHeight;
+	CurrentEyeHeight = FMath::FInterpTo(CurrentEyeHeight, TargetEyeHeight, DeltaSeconds, EyeHeightInterpSpeed);
+
+	if (!CameraBoom)
+	{
+		return;
+	}
+
+	// Third person : the boom rides the same eye height, so the capsule's jump never shows
+	const float EyeOffset = (GetFeetZ() + CurrentEyeHeight) - GetActorLocation().Z;
+	const float StandingEyeOffset = StandingEyeHeight - GetDefaultHalfHeight();
+
+	CameraBoom->SetRelativeLocation(CameraBoomBaseLocation + FVector(0.f, 0.f, EyeOffset - StandingEyeOffset));
+}
+
+void ASkirmishCharacter::UpdateFirstPersonCamera()
+{
+	if (!FirstPersonCamera || !IsFirstPerson())
+	{
+		return;
+	}
+
+	// Riding on a socket : placed after the animation (OnVisualMeshBonesFinalized), so it is never a frame late
+	if (FirstPersonCameraSocket != NAME_None)
+	{
+		return;
+	}
+
+	FirstPersonCamera->bUsePawnControlRotation = true;
+
+	// The eyes ride on the capsule, not the head : animation can bob the head, never the view
+	const FVector ActorLocation = GetActorLocation();
+	const FVector EyeLocation(ActorLocation.X, ActorLocation.Y, GetFeetZ() + CurrentEyeHeight);
+
+	// The view rotation : the same as the control rotation for you, and it also works for other screens
+	FirstPersonCamera->SetWorldLocation(EyeLocation + GetBaseAimRotation().RotateVector(FirstPersonEyeOffset));
+}
+
+void ASkirmishCharacter::OnVisualMeshBonesFinalized()
+{
+	UWorld* World = GetWorld();
+
+	if (!World || !IsLocallyControlled())
+	{
+		return;
+	}
+
+	// Riding on a socket : the position comes from the socket, the rotation from where you look.
+	// The socket's own rotation is ignored : bone axes do not point forward, and the hand turns with every animation
+	USkeletalMeshComponent* DisplayMesh = GetDisplayMesh();
+
+	if (FirstPersonCameraSocket != NAME_None && IsFirstPerson() && FirstPersonCamera && DisplayMesh && DisplayMesh->DoesSocketExist(FirstPersonCameraSocket))
+	{
+		const FRotator ViewRotation = GetControlRotation();
+		const FVector SocketLocation = DisplayMesh->GetSocketLocation(FirstPersonCameraSocket);
+
+		// Looking down : 0 when level, 1 when straight down
+		const float LookDown = FMath::Clamp(-FRotator::NormalizeAxis(ViewRotation.Pitch) / 90.f, 0.f, 1.f);
+		const FRotator YawOnly(0.f, ViewRotation.Yaw, 0.f);
+		const FVector LookDownOffset = YawOnly.RotateVector(FirstPersonCameraLookDownOffset * LookDown);
+
+		// Location : X forward, Y right, Z up, in the view's space. Rotation : added on top of where you look
+		FirstPersonCamera->bUsePawnControlRotation = false;
+		FirstPersonCamera->SetWorldLocationAndRotation(
+			SocketLocation + ViewRotation.RotateVector(FirstPersonCameraSocketTransform.GetLocation()) + LookDownOffset,
+			ViewRotation.Quaternion() * FirstPersonCameraSocketTransform.GetRotation());
+		return;
+	}
+
+	UpdateHandStabilisation(World->GetDeltaSeconds());
+}
+
+void ASkirmishCharacter::UpdateHandStabilisation(float DeltaSeconds)
+{
+	USceneComponent* MeshParent = VisualMesh ? VisualMesh->GetAttachParent() : nullptr;
+
+	if (!VisualMesh || !MeshParent || !FirstPersonCamera)
+	{
+		return;
+	}
+
+	// Take off last frame's correction, so the bones below are where the animation put them
+	VisualMesh->SetRelativeLocationAndRotation(VisualMeshBaseLocation, VisualMeshBaseRotation);
+
+	if (!IsFirstPerson())
+	{
+		SmoothedHandInView = FVector::ZeroVector;
+		SmoothedHandRotationInView = FQuat::Identity;
+		HandOffset = FVector::ZeroVector;
+		HandRotationOffset = FQuat::Identity;
+		return;
+	}
+
+	// The hand, seen from the camera, so turning and looking up or down do not count as movement
+	// The camera's own rotation is only updated later in the frame : use the control rotation, which is already this frame's
+	const FTransform CameraTransform(GetControlRotation(), FirstPersonCamera->GetComponentLocation());
+	const FTransform HandTransform = VisualMesh->GetSocketTransform(HandBoneName, RTS_World);
+	const FTransform HandInView = HandTransform.GetRelativeTransform(CameraTransform);
+
+	if (SmoothedHandInView.IsZero())
+	{
+		SmoothedHandInView = HandInView.GetLocation();
+		SmoothedHandRotationInView = HandInView.GetRotation();
+	}
+
+	// The movement clips no longer bob or twist the hips, so the hand only needs to follow its pose smoothly.
+	// It never freezes, so switching view while moving is the same as switching while standing still.
+	const float FollowAlpha = FMath::Clamp(DeltaSeconds * HandFollowSpeed, 0.f, 1.f);
+	SmoothedHandInView = FMath::VInterpTo(SmoothedHandInView, HandInView.GetLocation(), DeltaSeconds, HandFollowSpeed);
+	SmoothedHandRotationInView = FQuat::Slerp(SmoothedHandRotationInView, HandInView.GetRotation(), FollowAlpha);
+
+	// Reloads and equips move the hands on purpose : let them through
+	const bool bHandsBusy = CurrentWeapon && CurrentWeapon->IsReloading();
+	const float Strength = bHandsBusy ? 0.f : HandStabilisation;
+
+	// How far the hand has to move (and turn) to get back to the steady spot, seen from the camera
+	const FVector TargetOffset = (SmoothedHandInView - HandInView.GetLocation()) * Strength;
+	const FQuat TargetRotationOffset = FQuat::Slerp(FQuat::Identity, SmoothedHandRotationInView * HandInView.GetRotation().Inverse(), Strength);
+
+	HandOffset = FMath::VInterpTo(HandOffset, TargetOffset, DeltaSeconds, 20.f);
+	HandRotationOffset = FQuat::Slerp(HandRotationOffset, TargetRotationOffset, FMath::Clamp(DeltaSeconds * 20.f, 0.f, 1.f));
+
+	// Where the hand should be in the world
+	FTransform SteadyInView = HandInView;
+	SteadyInView.SetLocation(HandInView.GetLocation() + HandOffset);
+	SteadyInView.SetRotation(HandRotationOffset * HandInView.GetRotation());
+	const FTransform SteadyHand = SteadyInView * CameraTransform;
+
+	// Move the whole mesh so its hand lands there. The gun is attached to the hand, so it comes too
+	const FTransform MeshTransform = VisualMesh->GetComponentTransform();
+	const FTransform HandToMesh = MeshTransform.GetRelativeTransform(HandTransform);
+	VisualMesh->SetWorldTransform(HandToMesh * SteadyHand);
 }
 
 void ASkirmishCharacter::StartFire()
@@ -589,6 +903,9 @@ void ASkirmishCharacter::ServerFire_Implementation(FVector_NetQuantize AimTarget
 	}
 
 	CurrentWeapon->Fire(AimTarget, ShotDirection, bIsAiming, ShotId);
+
+	// Shooting gives up the protection
+	EndSpawnProtection();
 }
 
 void ASkirmishCharacter::ApplyRecoil(const FRotator& Kick)
@@ -643,13 +960,13 @@ void ASkirmishCharacter::NotifyHealthChanged() const
 	SkirmishEvent->OnLocalHealthChanged.Broadcast(Health, MaxHealth);
 }
 
-void ASkirmishCharacter::ClientShowHitMarker_Implementation(bool bKill)
+void ASkirmishCharacter::ClientShowHitMarker_Implementation(bool bKill, bool bHeadshot)
 {
 	USkirmishEventSubsystem* SkirmishEvent = GetSkirmishEvent();
 
 	if (SkirmishEvent)
 	{
-		SkirmishEvent->OnLocalHitMarker.Broadcast(bKill);
+		SkirmishEvent->OnLocalHitMarker.Broadcast(bKill, bHeadshot);
 	}
 }
 
@@ -663,14 +980,75 @@ void ASkirmishCharacter::ClientShowDamageDirection_Implementation(FVector_NetQua
 	}
 }
 
-void ASkirmishCharacter::HandleWeaponHit(AActor* HitActor, FVector Location)
+void ASkirmishCharacter::HandleWeaponHit(AActor* HitActor, FVector Location, bool bHeadshot)
 {
-	const ASkirmishCharacter* HitCharacter = Cast<ASkirmishCharacter>(HitActor);
+	ASkirmishCharacter* HitCharacter = Cast<ASkirmishCharacter>(HitActor);
 
 	if (HitCharacter)
 	{
-		ClientShowHitMarker(HitCharacter->IsDead());
+		ClientShowHitMarker(HitCharacter->IsDead(), bHeadshot);
+
+		if (bHeadshot)
+		{
+			HitCharacter->MulticastHeadshotSound(Location, this);
+		}
 	}
+}
+
+void ASkirmishCharacter::UpdateFootsteps()
+{
+	// Every machine runs this from the replicated velocity, so everyone hears it. A dedicated server has no speakers
+	if (!FootstepLoopSound || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	const UCharacterMovementComponent* Movement = GetCharacterMovement();
+	const bool bShouldPlay = !IsDead() && Movement && Movement->IsMovingOnGround() && !bIsCrouched && GetVelocity().Size2D() >= FootstepMinSpeed;
+
+	// Only act when it changes, so the fades are not restarted every frame
+	if (bShouldPlay == bFootstepsPlaying)
+	{
+		return;
+	}
+
+	bFootstepsPlaying = bShouldPlay;
+
+	if (!FootstepAudio)
+	{
+		// Created once at the feet, kept for the character's whole life
+		FootstepAudio = UGameplayStatics::SpawnSoundAttached(FootstepLoopSound, GetRootComponent(), NAME_None, FVector(0.f, 0.f, -90.f), EAttachLocation::KeepRelativeOffset, true, 1.f, 1.f, 0.f, nullptr, nullptr, false);
+
+		if (FootstepAudio)
+		{
+			FootstepAudio->Stop();
+		}
+	}
+
+	if (!FootstepAudio)
+	{
+		return;
+	}
+
+	if (bShouldPlay)
+	{
+		FootstepAudio->FadeIn(0.1f);
+	}
+	else
+	{
+		FootstepAudio->FadeOut(0.15f, 0.f);
+	}
+}
+
+void ASkirmishCharacter::MulticastHeadshotSound_Implementation(FVector_NetQuantize Location, APawn* Shooter)
+{
+	// The shooter already hears the HUD version
+	if (!HeadshotWorldSound || GetNetMode() == NM_DedicatedServer || (Shooter && Shooter->IsLocallyControlled()))
+	{
+		return;
+	}
+
+	UGameplayStatics::PlaySoundAtLocation(this, HeadshotWorldSound, Location);
 }
 
 void ASkirmishCharacter::UpdateAimBlocked()
@@ -712,6 +1090,11 @@ void ASkirmishCharacter::UpdateAimBlocked()
 float ASkirmishCharacter::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
 	if (!HasAuthority() || IsDead()) 
+	{
+		return 0.f;
+	}
+
+	if (bSpawnProtected)
 	{
 		return 0.f;
 	}
@@ -760,7 +1143,6 @@ float ASkirmishCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 
 	if (IsDead())
 	{
-		ChooseDeathAnimation(DamageCauser);
 		HandleDeath(); 
 
 		if (World)
@@ -822,9 +1204,16 @@ void ASkirmishCharacter::ReceivePickup(int32 HealthAmount, int32 AmmoAmount)
 		Heal(HealthAmount);
 	}
 
-	if (AmmoAmount > 0 && CurrentWeapon)
+	if (AmmoAmount > 0)
 	{
-		CurrentWeapon->AddAmmo(AmmoAmount);
+		// Every weapon you carry, like Valorant
+		for (ASkirmishWeapon* Weapon : Weapons)
+		{
+			if (Weapon)
+			{
+				Weapon->AddAmmo(AmmoAmount);
+			}
+		}
 	}
 }
 
@@ -881,6 +1270,12 @@ void ASkirmishCharacter::AttachWeapon()
 	CurrentWeapon->OnReloadStarted.AddUniqueDynamic(this, &ASkirmishCharacter::PlayReloadAnimation);
 
 	PlayWeaponMontage(CurrentWeapon->GetEquipMontage());
+
+	// Runs on every machine (OnRep_CurrentWeapon), so everyone nearby hears the swap
+	if (CurrentWeapon->GetEquipSound() && GetNetMode() != NM_DedicatedServer)
+	{
+		UGameplayStatics::SpawnSoundAttached(CurrentWeapon->GetEquipSound(), CurrentWeapon->GetRootComponent());
+	}
 }
 
 void ASkirmishCharacter::PlayFireAnimation()
@@ -1070,66 +1465,32 @@ void ASkirmishCharacter::HandleDeath()
 		Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
 
+	// The body vanishes straight away. Its weapon is attached to it, so it goes too
+	USkeletalMeshComponent* DisplayMesh = GetDisplayMesh();
+
+	if (DisplayMesh)
+	{
+		DisplayMesh->SetVisibility(false, true);
+		DisplayMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+
 	if (GetNetMode() != NM_DedicatedServer)
 	{
-		PlayWeaponMontage(GetDeathMontage());
+		if (DeathEffect)
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, DeathEffect, GetActorLocation());
+		}
+
+		if (DeathSound)
+		{
+			UGameplayStatics::PlaySoundAtLocation(this, DeathSound, GetActorLocation());
+		}
 	}
 
 	if (StatusLabel)
 	{
 		StatusLabel->SetVisibility(false);
 	}
-}
-
-void ASkirmishCharacter::ChooseDeathAnimation(const AActor* DamageCauser)
-{
-	DeathDirection = ESkirmishHitDirection::Front;
-
-	if (DamageCauser)
-	{
-		const FVector ToCauser = (DamageCauser->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
-		const float Forward = FVector::DotProduct(GetActorForwardVector(), ToCauser);
-		const float Right = FVector::DotProduct(GetActorRightVector(), ToCauser);
-
-		if (FMath::Abs(Forward) >= FMath::Abs(Right))
-		{
-			DeathDirection = Forward >= 0.f ? ESkirmishHitDirection::Front : ESkirmishHitDirection::Back;
-		}
-		else
-		{
-			DeathDirection = Right >= 0.f ? ESkirmishHitDirection::Right : ESkirmishHitDirection::Left;
-		}
-	}
-
-	// Picks one of the montages for that direction
-	DeathVariant = static_cast<uint8>(FMath::RandRange(0, 255));
-}
-
-UAnimMontage* ASkirmishCharacter::GetDeathMontage() const
-{
-	const TArray<TObjectPtr<UAnimMontage>>* Montages = &FrontDeathMontages;
-
-	switch (DeathDirection)
-	{
-		case ESkirmishHitDirection::Back:
-			Montages = &BackDeathMontages;
-			break;
-		case ESkirmishHitDirection::Left:
-			Montages = &LeftDeathMontages;
-			break;
-		case ESkirmishHitDirection::Right:
-			Montages = &RightDeathMontages;
-			break;
-		default:
-			break;
-	}
-
-	if (Montages->Num() == 0)
-	{
-		return nullptr;
-	}
-
-	return (*Montages)[DeathVariant % Montages->Num()];
 }
 
 void ASkirmishCharacter::Destroyed()
