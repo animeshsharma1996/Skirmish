@@ -135,8 +135,10 @@ void ASkirmishGameMode::PlayerEliminated(APawn* Victim, AController* VictimContr
 
         Victim->DetachFromControllerPendingDestroy();
 
-        // The body vanishes at once, but stays a moment so the last health update and hit marker arrive
-        Victim->SetLifeSpan(1.f);
+        // The body stays for its death animation, and at least a moment so the last health update and hit marker arrive
+        const ASkirmishCharacter* VictimCharacter = Cast<ASkirmishCharacter>(Victim);
+        const float DeathLength = VictimCharacter ? VictimCharacter->GetDeathAnimationLength() : 0.f;
+        Victim->SetLifeSpan(FMath::Max(DeathLength + 0.5f, 1.f));
     }
 
     if (VictimController)

@@ -268,6 +268,8 @@ void ASkirmishCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 	DOREPLIFETIME(ASkirmishCharacter, SkinMaterial);
 	DOREPLIFETIME(ASkirmishCharacter, OutlineMaterial);
 	DOREPLIFETIME(ASkirmishCharacter, Health);
+	DOREPLIFETIME(ASkirmishCharacter, DeathDirection);
+	DOREPLIFETIME(ASkirmishCharacter, DeathVariant);
 	DOREPLIFETIME(ASkirmishCharacter, CurrentWeapon);
 	DOREPLIFETIME_CONDITION(ASkirmishCharacter, bIsAiming, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(ASkirmishCharacter, bIsWalking, COND_SkipOwner);
@@ -1159,6 +1161,7 @@ float ASkirmishCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 
 	if (IsDead())
 	{
+		ChooseDeathAnimation(DamageCauser);
 		HandleDeath(); 
 
 		if (World)
@@ -1481,20 +1484,28 @@ void ASkirmishCharacter::HandleDeath()
 		Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
 
-	// The body vanishes straight away. Its weapon is attached to it, so it goes too
+	// No more hits on the body while it falls
 	USkeletalMeshComponent* DisplayMesh = GetDisplayMesh();
 
 	if (DisplayMesh)
 	{
-		DisplayMesh->SetVisibility(false, true);
 		DisplayMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
 
 	if (GetNetMode() != NM_DedicatedServer)
 	{
-		if (DeathEffect)
+		PlayWeaponMontage(GetDeathMontage());
+
+		// The body vanishes the moment the death animation ends (straight away if there is none)
+		const float DeathLength = GetDeathAnimationLength();
+
+		if (DeathLength > 0.f)
 		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, DeathEffect, GetActorLocation());
+			GetWorldTimerManager().SetTimer(VanishTimer, this, &ASkirmishCharacter::VanishBody, DeathLength, false);
+		}
+		else
+		{
+			VanishBody();
 		}
 
 		// Only the player who died hears it. bIsLocalPlayerCharacter, because the controller may already be gone
@@ -1587,4 +1598,84 @@ bool ASkirmishCharacter::IsFirstPersonOnThisScreen() const
 FRotator ASkirmishCharacter::GetFirstPersonViewRotation() const
 {
 	return IsLocalPlayer() ? GetControlRotation() : GetBaseAimRotation();
+}
+
+void ASkirmishCharacter::VanishBody()
+{
+	// Its weapon is attached to the body, so it goes too
+	USkeletalMeshComponent* DisplayMesh = GetDisplayMesh();
+
+	if (DisplayMesh)
+	{
+		DisplayMesh->SetVisibility(false, true);
+	}
+
+	if (DeathEffect)
+	{
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, DeathEffect, GetActorLocation());
+	}
+}
+
+float ASkirmishCharacter::GetDeathAnimationLength() const
+{
+	const UAnimMontage* DeathMontage = GetDeathMontage();
+
+	if (!DeathMontage)
+	{
+		return 0.f;
+	}
+
+	// Vanish before the blend out, so the body never starts to stand back up
+	return FMath::Max(DeathMontage->GetPlayLength() - DeathMontage->BlendOut.GetBlendTime(), 0.f);
+}
+
+void ASkirmishCharacter::ChooseDeathAnimation(const AActor* DamageCauser)
+{
+	DeathDirection = ESkirmishHitDirection::Front;
+
+	if (DamageCauser)
+	{
+		const FVector ToCauser = (DamageCauser->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+		const float Forward = FVector::DotProduct(GetActorForwardVector(), ToCauser);
+		const float Right = FVector::DotProduct(GetActorRightVector(), ToCauser);
+
+		if (FMath::Abs(Forward) >= FMath::Abs(Right))
+		{
+			DeathDirection = Forward >= 0.f ? ESkirmishHitDirection::Front : ESkirmishHitDirection::Back;
+		}
+		else
+		{
+			DeathDirection = Right >= 0.f ? ESkirmishHitDirection::Right : ESkirmishHitDirection::Left;
+		}
+	}
+
+	// Picks one of the montages for that direction
+	DeathVariant = static_cast<uint8>(FMath::RandRange(0, 255));
+}
+
+UAnimMontage* ASkirmishCharacter::GetDeathMontage() const
+{
+	const TArray<TObjectPtr<UAnimMontage>>* Montages = &FrontDeathMontages;
+
+	switch (DeathDirection)
+	{
+		case ESkirmishHitDirection::Back:
+			Montages = &BackDeathMontages;
+			break;
+		case ESkirmishHitDirection::Left:
+			Montages = &LeftDeathMontages;
+			break;
+		case ESkirmishHitDirection::Right:
+			Montages = &RightDeathMontages;
+			break;
+		default:
+			break;
+	}
+
+	if (Montages->Num() == 0)
+	{
+		return nullptr;
+	}
+
+	return (*Montages)[DeathVariant % Montages->Num()];
 }

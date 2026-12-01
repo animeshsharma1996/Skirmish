@@ -21,6 +21,7 @@ class ASkirmishWeapon;
 class USkirmishEventSubsystem;
 class UNiagaraSystem;
 class USoundBase;
+class UAnimMontage;
 class UAudioComponent;
 class UMaterialInstanceDynamic;
 
@@ -296,9 +297,34 @@ protected:
 
 	void UpdateFirstPersonCamera();
 
-	/** Plays where the body vanishes. Optional */
+	/** Death animations, by the side the killing shot came from. One is picked at random */
+	UPROPERTY(EditDefaultsOnly, Category = "Death")
+	TArray<TObjectPtr<UAnimMontage>> FrontDeathMontages;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Death")
+	TArray<TObjectPtr<UAnimMontage>> BackDeathMontages;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Death")
+	TArray<TObjectPtr<UAnimMontage>> LeftDeathMontages;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Death")
+	TArray<TObjectPtr<UAnimMontage>> RightDeathMontages;
+
+	UPROPERTY(Replicated)
+	ESkirmishHitDirection DeathDirection = ESkirmishHitDirection::Front;
+
+	UPROPERTY(Replicated)
+	uint8 DeathVariant = 0;
+
+	/** Plays where the body vanishes, when the death animation ends. Optional */
 	UPROPERTY(EditDefaultsOnly, Category = "Death")
 	TObjectPtr<UNiagaraSystem> DeathEffect;
+
+	FTimerHandle VanishTimer;
+
+	void ChooseDeathAnimation(const AActor* DamageCauser);
+	UAnimMontage* GetDeathMontage() const;
+	void VanishBody();
 
 	UPROPERTY(EditDefaultsOnly, Category = "Death")
 	TObjectPtr<USoundBase> DeathSound;
@@ -402,6 +428,12 @@ protected:
 	void RecoverRecoil(float DeltaSeconds);
 	void UpdateLabel();
 	void HandleDeath();
+
+public:
+	/** How long the body stays : the death animation, up to where it starts blending out */
+	float GetDeathAnimationLength() const;
+
+protected:
 	void StartFire();
 	void StopFire();
 	void Reload();
