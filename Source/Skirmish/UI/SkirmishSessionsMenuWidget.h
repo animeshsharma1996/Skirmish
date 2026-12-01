@@ -13,6 +13,7 @@ class UScrollBox;
 class UTextBlock;
 class USkirmishSessionEntryWidget;
 class USkirmishSessionSubsystem;
+class UWorld;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnSessionsMenuBackRequested);
 
@@ -71,10 +72,34 @@ protected:
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<UScrollBox> SessionList;
 
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UComboBoxString> MatchTypeBox;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UComboBoxString> BotCountBox;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UComboBoxString> BotDifficultyBox;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UButton> PlayOfflineButton;
+
+    /** The match map, opened straight away for an offline game */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    TSoftObjectPtr<UWorld> OfflineMap;
+
 private:
     USkirmishSessionSubsystem* GetSkirmishSession() const;
     ESkirmishGameType GetSelectedGameType() const;
     void SetStatus(const FString& Message);
+
+    int32 GetSelectedBotCount() const;
+    int32 GetSelectedBotDifficulty() const;
+    bool IsBotsOnlySelected() const;
+    void StoreBotOptions();
+
+    UFUNCTION()
+    void HandlePlayOfflineClicked();
 
     UFUNCTION()
     void HandleLoginClicked();

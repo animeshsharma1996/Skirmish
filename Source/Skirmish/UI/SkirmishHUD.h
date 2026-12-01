@@ -7,6 +7,7 @@
 class USkirmishHUDWidget;
 class USkirmishPauseMenuWidget;
 class USkirmishScoreboardWidget;
+class USkirmishSpectatorHUDWidget;
 
 UCLASS()
 class SKIRMISH_API ASkirmishHUD : public AHUD
@@ -16,6 +17,7 @@ class SKIRMISH_API ASkirmishHUD : public AHUD
 public:
     void TogglePauseMenu();
     void ShowScoreboard(bool bShow);
+    void ShowSpectatorHUD();
 
 protected:
     virtual void BeginPlay() override;
@@ -40,4 +42,10 @@ protected:
 
     UPROPERTY()
     TObjectPtr<USkirmishScoreboardWidget> Scoreboard;
+
+    UPROPERTY(EditDefaultsOnly, Category = "UI")
+    TSubclassOf<USkirmishSpectatorHUDWidget> SpectatorHUDClass;
+
+    UPROPERTY()
+    TObjectPtr<USkirmishSpectatorHUDWidget> SpectatorHUD;
 };

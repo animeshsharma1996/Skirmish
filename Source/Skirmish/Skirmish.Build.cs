@@ -23,7 +23,9 @@ public class Skirmish : ModuleRules
 			"OnlineSubsystem",
 			"OnlineSubsystemUtils",
             "OnlineSubsystemUtils",
-			"Niagara"
+			"Niagara",
+            "NavigationSystem",
+            "GameplayTasks"
         });
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });

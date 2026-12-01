@@ -176,7 +176,7 @@ void ASkirmishCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	if (IsLocallyControlled())
+	if (IsLocalPlayer())
 	{
 		// Also catches a respawn : the new character reads the mode from the Player State
 		const ESkirmishCameraMode CameraMode = GetCameraMode();
@@ -199,6 +199,12 @@ void ASkirmishCharacter::Tick(float DeltaSeconds)
 
 		RecoverRecoil(DeltaSeconds);
 		UpdateAimBlocked();
+	}
+	else if (bViewedInFirstPerson)
+	{
+		// A spectator is watching through these eyes
+		UpdateEyeHeight(DeltaSeconds);
+		UpdateFirstPersonCamera();
 	}
 
 	UpdateFootsteps();
@@ -246,8 +252,8 @@ void ASkirmishCharacter::NotifyControllerChanged()
 		CurrentWeapon->NotifyAmmoChanged();
 	}
 
-	// IsLocallyControlled is only true once a controller has possessed this character
-	if (IsLocallyControlled())
+	// Only true once a controller has possessed this character. Bots are local on the server, but not players
+	if (IsLocalPlayer())
 	{
 		bIsLocalPlayerCharacter = true;
 	}
@@ -610,8 +616,8 @@ void ASkirmishCharacter::ApplyMovementSpeed()
 
 FVector ASkirmishCharacter::GetWeaponAimTarget() const
 {
-	// The owner knows exactly what is under the crosshair
-	if (IsLocallyControlled())
+	// The owner knows exactly what is under the crosshair. A bot aims along its view, like any other remote character
+	if (IsLocalPlayer())
 	{
 		const UCameraComponent* ActiveCamera = GetActiveCamera();
 		const FVector AimTarget = GetAimTarget();
@@ -714,7 +720,7 @@ void ASkirmishCharacter::UpdateEyeHeight(float DeltaSeconds)
 
 void ASkirmishCharacter::UpdateFirstPersonCamera()
 {
-	if (!FirstPersonCamera || !IsFirstPerson())
+	if (!FirstPersonCamera || !IsFirstPersonOnThisScreen())
 	{
 		return;
 	}
@@ -725,21 +731,27 @@ void ASkirmishCharacter::UpdateFirstPersonCamera()
 		return;
 	}
 
-	FirstPersonCamera->bUsePawnControlRotation = true;
-
 	// The eyes ride on the capsule, not the head : animation can bob the head, never the view
 	const FVector ActorLocation = GetActorLocation();
 	const FVector EyeLocation(ActorLocation.X, ActorLocation.Y, GetFeetZ() + CurrentEyeHeight);
+	const FRotator ViewRotation = GetFirstPersonViewRotation();
 
-	// The view rotation : the same as the control rotation for you, and it also works for other screens
-	FirstPersonCamera->SetWorldLocation(EyeLocation + GetBaseAimRotation().RotateVector(FirstPersonEyeOffset));
+	// Your own character turns with your controller. A watched bot has none on your screen, so its aim is set directly
+	FirstPersonCamera->bUsePawnControlRotation = IsLocalPlayer();
+	FirstPersonCamera->SetWorldLocation(EyeLocation + ViewRotation.RotateVector(FirstPersonEyeOffset));
+
+	if (!IsLocalPlayer())
+	{
+		FirstPersonCamera->SetWorldRotation(ViewRotation);
+	}
 }
 
 void ASkirmishCharacter::OnVisualMeshBonesFinalized()
 {
 	UWorld* World = GetWorld();
 
-	if (!World || !IsLocallyControlled())
+	// Your own character, or one a spectator watches through
+	if (!World || !(IsLocalPlayer() || bViewedInFirstPerson))
 	{
 		return;
 	}
@@ -748,9 +760,9 @@ void ASkirmishCharacter::OnVisualMeshBonesFinalized()
 	// The socket's own rotation is ignored : bone axes do not point forward, and the hand turns with every animation
 	USkeletalMeshComponent* DisplayMesh = GetDisplayMesh();
 
-	if (FirstPersonCameraSocket != NAME_None && IsFirstPerson() && FirstPersonCamera && DisplayMesh && DisplayMesh->DoesSocketExist(FirstPersonCameraSocket))
+	if (FirstPersonCameraSocket != NAME_None && IsFirstPersonOnThisScreen() && FirstPersonCamera && DisplayMesh && DisplayMesh->DoesSocketExist(FirstPersonCameraSocket))
 	{
-		const FRotator ViewRotation = GetControlRotation();
+		const FRotator ViewRotation = GetFirstPersonViewRotation();
 		const FVector SocketLocation = DisplayMesh->GetSocketLocation(FirstPersonCameraSocket);
 
 		// Looking down : 0 when level, 1 when straight down
@@ -781,7 +793,7 @@ void ASkirmishCharacter::UpdateHandStabilisation(float DeltaSeconds)
 	// Take off last frame's correction, so the bones below are where the animation put them
 	VisualMesh->SetRelativeLocationAndRotation(VisualMeshBaseLocation, VisualMeshBaseRotation);
 
-	if (!IsFirstPerson())
+	if (!IsFirstPersonOnThisScreen())
 	{
 		SmoothedHandInView = FVector::ZeroVector;
 		SmoothedHandRotationInView = FQuat::Identity;
@@ -792,7 +804,7 @@ void ASkirmishCharacter::UpdateHandStabilisation(float DeltaSeconds)
 
 	// The hand, seen from the camera, so turning and looking up or down do not count as movement
 	// The camera's own rotation is only updated later in the frame : use the control rotation, which is already this frame's
-	const FTransform CameraTransform(GetControlRotation(), FirstPersonCamera->GetComponentLocation());
+	const FTransform CameraTransform(GetFirstPersonViewRotation(), FirstPersonCamera->GetComponentLocation());
 	const FTransform HandTransform = VisualMesh->GetSocketTransform(HandBoneName, RTS_World);
 	const FTransform HandInView = HandTransform.GetRelativeTransform(CameraTransform);
 
@@ -952,7 +964,7 @@ void ASkirmishCharacter::NotifyHealthChanged() const
 	USkirmishEventSubsystem* SkirmishEvent = GetSkirmishEvent();
 
 	// Only your own health goes on your HUD - including the 0 that arrives after the controller has gone
-	if (!SkirmishEvent || !(IsLocallyControlled() || bIsLocalPlayerCharacter))
+	if (!SkirmishEvent || !(IsLocalPlayer() || bIsLocalPlayerCharacter))
 	{
 		return;
 	}
@@ -984,10 +996,14 @@ void ASkirmishCharacter::HandleWeaponHit(AActor* HitActor, FVector Location, boo
 {
 	ASkirmishCharacter* HitCharacter = Cast<ASkirmishCharacter>(HitActor);
 
-	if (HitCharacter)
+	// Bots have no screen to show a hit marker on
+	if (HitCharacter && Controller && Controller->IsPlayerController())
 	{
 		ClientShowHitMarker(HitCharacter->IsDead(), bHeadshot);
+	}
 
+	if (HitCharacter)
+	{
 		if (bHeadshot)
 		{
 			HitCharacter->MulticastHeadshotSound(Location, this);
@@ -1136,7 +1152,7 @@ float ASkirmishCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 	UpdateLabel();
 	NotifyHealthChanged();
 
-	if (DamageCauser)
+	if (DamageCauser && Controller && Controller->IsPlayerController())
 	{
 		ClientShowDamageDirection(DamageCauser->GetActorLocation());
 	}
@@ -1271,8 +1287,8 @@ void ASkirmishCharacter::AttachWeapon()
 
 	PlayWeaponMontage(CurrentWeapon->GetEquipMontage());
 
-	// Runs on every machine (OnRep_CurrentWeapon), so everyone nearby hears the swap
-	if (CurrentWeapon->GetEquipSound() && GetNetMode() != NM_DedicatedServer)
+	// Runs on every machine (OnRep_CurrentWeapon), but only the player holding the weapon hears the swap
+	if (CurrentWeapon->GetEquipSound() && IsLocalPlayer())
 	{
 		UGameplayStatics::SpawnSoundAttached(CurrentWeapon->GetEquipSound(), CurrentWeapon->GetRootComponent());
 	}
@@ -1481,7 +1497,8 @@ void ASkirmishCharacter::HandleDeath()
 			UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, DeathEffect, GetActorLocation());
 		}
 
-		if (DeathSound)
+		// Only the player who died hears it. bIsLocalPlayerCharacter, because the controller may already be gone
+		if (DeathSound && (IsLocalPlayer() || bIsLocalPlayerCharacter))
 		{
 			UGameplayStatics::PlaySoundAtLocation(this, DeathSound, GetActorLocation());
 		}
@@ -1507,4 +1524,67 @@ void ASkirmishCharacter::Destroyed()
 	}
 
 	Super::Destroyed();
+}
+
+bool ASkirmishCharacter::IsLocalPlayer() const
+{
+	return Controller && Controller->IsLocalPlayerController();
+}
+
+void ASkirmishCharacter::FireAt(const FVector& AimTarget, float ExtraSpreadDegrees)
+{
+	UWorld* World = GetWorld();
+
+	if (!HasAuthority() || !World || IsDead() || !CurrentWeapon || CurrentWeapon->IsReloading())
+	{
+		return;
+	}
+
+	const ASkirmishGameState* SkirmishGameState = World->GetGameState<ASkirmishGameState>();
+
+	if (SkirmishGameState && !SkirmishGameState->CanFire())
+	{
+		return;
+	}
+
+	if (CurrentWeapon->GetAmmo() <= 0)
+	{
+		CurrentWeapon->StartReload();
+		return;
+	}
+
+	// Moves the spray pattern on, exactly as for a player
+	CurrentWeapon->AddRecoil();
+
+	const FVector PatternDirection = CurrentWeapon->GetShotDirection(AimTarget, false);
+	const FVector ShotDirection = FMath::VRandCone(PatternDirection, FMath::DegreesToRadians(ExtraSpreadDegrees));
+
+	CurrentWeapon->FireServerShot(ShotDirection);
+
+	// Shooting gives up the protection, for bots too
+	EndSpawnProtection();
+}
+
+void ASkirmishCharacter::SetViewedInFirstPerson(bool bNewViewedInFirstPerson)
+{
+	bViewedInFirstPerson = bNewViewedInFirstPerson;
+
+	// The same switch a player makes with V : cameras and the hidden head, on this screen only
+	ApplyCameraMode(bViewedInFirstPerson ? ESkirmishCameraMode::FirstPerson : ESkirmishCameraMode::ThirdPerson);
+
+	// Back to third person : undo the hand steadying, which no longer runs for this character
+	if (!bViewedInFirstPerson)
+	{
+		UpdateHandStabilisation(0.f);
+	}
+}
+
+bool ASkirmishCharacter::IsFirstPersonOnThisScreen() const
+{
+	return bViewedInFirstPerson || (IsFirstPerson() && IsLocalPlayer());
+}
+
+FRotator ASkirmishCharacter::GetFirstPersonViewRotation() const
+{
+	return IsLocalPlayer() ? GetControlRotation() : GetBaseAimRotation();
 }

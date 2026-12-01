@@ -27,7 +27,7 @@ struct FSkirmishBotSenseTargetInstanceData
 };
 
 USTRUCT(meta = (DisplayName = "SkirmishBot Sense Target", Category = "SkirmishBot"))
-struct AIFORGAMES_API FSkirmishBotSenseTargetTask : public FStateTreeTaskCommonBase
+struct SKIRMISH_API FSkirmishBotSenseTargetTask : public FStateTreeTaskCommonBase
 {
     GENERATED_BODY()
 
@@ -56,7 +56,7 @@ struct FSkirmishBotFindPatrolPointInstanceData
 };
 
 USTRUCT(meta = (DisplayName = "SkirmishBot Find Patrol Point", Category = "SkirmishBot"))
-struct AIFORGAMES_API FSkirmishBotFindPatrolPointTask : public FStateTreeTaskCommonBase
+struct SKIRMISH_API FSkirmishBotFindPatrolPointTask : public FStateTreeTaskCommonBase
 {
     GENERATED_BODY()
 
@@ -94,7 +94,7 @@ struct FSkirmishBotMoveToInstanceData
 };
 
 USTRUCT(meta = (DisplayName = "SkirmishBot Move To", Category = "SkirmishBot"))
-struct AIFORGAMES_API FSkirmishBotMoveToTask : public FStateTreeTaskCommonBase
+struct SKIRMISH_API FSkirmishBotMoveToTask : public FStateTreeTaskCommonBase
 {
     GENERATED_BODY()
 
@@ -124,7 +124,7 @@ struct FSkirmishBotFocusTargetInstanceData
 };
 
 USTRUCT(meta = (DisplayName = "SkirmishBot Focus Target", Category = "SkirmishBot"))
-struct AIFORGAMES_API FSkirmishBotFocusTargetTask : public FStateTreeTaskCommonBase
+struct SKIRMISH_API FSkirmishBotFocusTargetTask : public FStateTreeTaskCommonBase
 {
     GENERATED_BODY()
 
@@ -176,7 +176,7 @@ struct FSkirmishBotShootTargetInstanceData
 };
 
 USTRUCT(meta = (DisplayName = "SkirmishBot Shoot Target", Category = "SkirmishBot"))
-struct AIFORGAMES_API FSkirmishBotShootTargetTask : public FStateTreeTaskCommonBase
+struct SKIRMISH_API FSkirmishBotShootTargetTask : public FStateTreeTaskCommonBase
 {
     GENERATED_BODY()
 
@@ -219,7 +219,7 @@ struct FSkirmishBotStrafeInstanceData
 };
 
 USTRUCT(meta = (DisplayName = "SkirmishBot Strafe", Category = "SkirmishBot"))
-struct AIFORGAMES_API FSkirmishBotStrafeTask : public FStateTreeTaskCommonBase
+struct SKIRMISH_API FSkirmishBotStrafeTask : public FStateTreeTaskCommonBase
 {
     GENERATED_BODY()
 
@@ -249,7 +249,7 @@ struct FSkirmishBotDifficultyInstanceData
 };
 
 USTRUCT(meta = (DisplayName = "SkirmishBot Difficulty", Category = "SkirmishBot"))
-struct AIFORGAMES_API FSkirmishBotDifficultyTask : public FStateTreeTaskCommonBase
+struct SKIRMISH_API FSkirmishBotDifficultyTask : public FStateTreeTaskCommonBase
 {
     GENERATED_BODY()
 
@@ -264,7 +264,7 @@ struct AIFORGAMES_API FSkirmishBotDifficultyTask : public FStateTreeTaskCommonBa
     virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 };
 
-class AIFORGAMES_API SkirmishBotStateTreeTasks
+class SKIRMISH_API SkirmishBotStateTreeTasks
 {
 public:
 	SkirmishBotStateTreeTasks();

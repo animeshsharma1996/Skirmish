@@ -21,6 +21,7 @@ void USkirmishScoreboardRowWidget::Setup(const FString& PlayerName, int32 Kills,
 
     if (PingText)
     {
-        PingText->SetText(FText::FromString(FString::Printf(TEXT("%d ms"), PingMs)));
+        const FString PingString = PingMs < 0 ? FString(TEXT("BOT")) : FString::Printf(TEXT("%d ms"), PingMs);
+        PingText->SetText(FText::FromString(PingString));
     }
 }

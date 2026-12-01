@@ -9,8 +9,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "GameFramework/DamageType.h"
-#include "DrawDebugHelpers.h"
-#include "SkirmishBotNeedsComponent.h"
+#include "Weapons/WeaponHolder.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/PawnMovementComponent.h"
 #include "SkirmishBotController.h"
@@ -325,68 +324,27 @@ static int32 GetShotsForNextBurst(const FSkirmishBotShootSettings& Settings)
     return 1;
 }
 
-// Fires one shot. Any actor can take the damage - the bot does not need to know what it hit
+// Fires one shot with the bot's current weapon. Skirmish does the rest : pattern, damage, effects, kill feed
 static void FireShot(const FSkirmishBotShootTargetInstanceData& InstanceData, float AimErrorDegrees)
 {
     AAIController* AIController = InstanceData.AIController;
     AActor* TargetActor = InstanceData.TargetActor;
+
     if (!IsValid(AIController) || !IsValid(TargetActor))
     {
         return;
     }
 
     APawn* BotPawn = AIController->GetPawn();
-    if (!IsValid(BotPawn))
+    IWeaponHolder* WeaponHolder = Cast<IWeaponHolder>(BotPawn);
+
+    if (!IsValid(BotPawn) || !WeaponHolder)
     {
         return;
     }
 
-    UWorld* World = BotPawn->GetWorld();
-    if (!IsValid(World))
-    {
-        return;
-    }
-
-    // No ammo, no shot - the GetAmmo state takes over when ammo is low
-    USkirmishBotNeedsComponent* SkirmishBotNeeds = BotPawn->FindComponentByClass<USkirmishBotNeedsComponent>();
-    if (IsValid(SkirmishBotNeeds) && !SkirmishBotNeeds->UseAmmo())
-    {
-        return;
-    }
-
-    // Aim at the head or body (with lead), then add a random error inside a cone
     const FVector Start = BotPawn->GetPawnViewLocation();
-    const FVector AimDirection = (GetAimPoint(InstanceData, TargetActor, Start) - Start).GetSafeNormal();
-    const FVector ShotDirection = FMath::VRandCone(AimDirection, FMath::DegreesToRadians(AimErrorDegrees));
-    const FVector End = Start + ShotDirection * InstanceData.Range;
-
-    // Do not hit yourself
-    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(SkirmishBotShot), false, BotPawn);
-    FHitResult Hit;
-    const bool bHit = World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams);
-
-    // Tracer - a debug line until the bot uses Skirmish's weapons
-    const FVector TracerEnd = bHit ? Hit.ImpactPoint : End;
-    DrawDebugLine(World, Start, TracerEnd, FColor::Yellow, false, 0.08f, 0, 1.5f);
-
-    if (!bHit)
-    {
-        return;
-    }
-
-    AActor* HitActor = Hit.GetActor();
-    if (!IsValid(HitActor))
-    {
-        return;
-    }
-
-    // No friendly fire - a teammate blocks the shot but takes no damage
-    if (AIController->GetTeamAttitudeTowards(*HitActor) == ETeamAttitude::Friendly)
-    {
-        return;
-    }
-
-    UGameplayStatics::ApplyDamage(HitActor, InstanceData.Damage, AIController, BotPawn, UDamageType::StaticClass());
+    WeaponHolder->FireAt(GetAimPoint(InstanceData, TargetActor, Start), AimErrorDegrees);
 }
 
 EStateTreeRunStatus FSkirmishBotShootTargetTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const

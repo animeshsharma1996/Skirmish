@@ -13,6 +13,11 @@
 #include "EnhancedInputComponent.h"
 #include "Core/SkirmishPlayerSettings.h"
 #include "UI/SkirmishHUD.h"
+#include "EngineUtils.h"
+#include "SkirmishCharacter.h"
+#include "GameFramework/SpectatorPawn.h"
+#include "GameFramework/PlayerState.h"
+#include "Core/SkirmishEventSubsystem.h"
 
 void ASkirmishPlayerController::BeginPlay()
 {
@@ -75,6 +80,13 @@ void ASkirmishPlayerController::SetupInputComponent()
 	{
 		EnhancedInputComponent->BindAction(ScoreboardAction, ETriggerEvent::Started, this, &ASkirmishPlayerController::OpenScoreboard);
 		EnhancedInputComponent->BindAction(ScoreboardAction, ETriggerEvent::Completed, this, &ASkirmishPlayerController::CloseScoreboard);
+	}
+
+	if (EnhancedInputComponent && SpectateNextAction && SpectatePreviousAction && SpectateViewAction)
+	{
+		EnhancedInputComponent->BindAction(SpectateNextAction, ETriggerEvent::Started, this, &ASkirmishPlayerController::SpectateNext);
+		EnhancedInputComponent->BindAction(SpectatePreviousAction, ETriggerEvent::Started, this, &ASkirmishPlayerController::SpectatePrevious);
+		EnhancedInputComponent->BindAction(SpectateViewAction, ETriggerEvent::Started, this, &ASkirmishPlayerController::CycleSpectateView);
 	}
 }
 
@@ -255,3 +267,165 @@ void ASkirmishPlayerController::ServerSetReady_Implementation(bool bReady)
 	}
 }
 
+bool ASkirmishPlayerController::IsWatchingBots() const
+{
+	// Only a spectator watches. IsOnlyASpectator replicates, so the client knows too
+	return IsLocalController() && PlayerState && PlayerState->IsOnlyASpectator();
+}
+
+void ASkirmishPlayerController::PlayerTick(float DeltaTime)
+{
+	Super::PlayerTick(DeltaTime);
+
+	if (!IsWatchingBots())
+	{
+		return;
+	}
+
+	// Does nothing after the first time
+	ASkirmishHUD* SkirmishHUD = GetHUD<ASkirmishHUD>();
+
+	if (SkirmishHUD)
+	{
+		SkirmishHUD->ShowSpectatorHUD();
+	}
+
+	// No bot yet, or the watched bot was eliminated : move on after a moment
+	const bool bLostTarget = !SpectatedCharacter.IsValid() || SpectatedCharacter->IsDead();
+
+	if (SpectateView == ESkirmishSpectateView::Free || !bLostTarget)
+	{
+		return;
+	}
+
+	SpectateSwitchDelay -= DeltaTime;
+
+	if (SpectateSwitchDelay <= 0.f)
+	{
+		SpectateSwitchDelay = 1.5f;
+		SpectateStep(1);
+	}
+}
+
+void ASkirmishPlayerController::SpectateNext()
+{
+	if (IsWatchingBots())
+	{
+		SpectateStep(1);
+	}
+}
+
+void ASkirmishPlayerController::SpectatePrevious()
+{
+	if (IsWatchingBots())
+	{
+		SpectateStep(-1);
+	}
+}
+
+void ASkirmishPlayerController::CycleSpectateView()
+{
+	if (!IsWatchingBots())
+	{
+		return;
+	}
+
+	// Third Person, First Person, Free, then round again
+	const int32 NextView = (static_cast<int32>(SpectateView) + 1) % 3;
+	SpectateView = static_cast<ESkirmishSpectateView>(NextView);
+
+	ApplySpectateView();
+}
+
+void ASkirmishPlayerController::SpectateStep(int32 Step)
+{
+	UWorld* World = GetWorld();
+
+	if (!World)
+	{
+		return;
+	}
+
+	// Everyone still alive, in a fixed order so Next and Previous are predictable
+	TArray<ASkirmishCharacter*> LivingCharacters;
+
+	for (TActorIterator<ASkirmishCharacter> It(World); It; ++It)
+	{
+		ASkirmishCharacter* SkirmishCharacter = *It;
+
+		if (SkirmishCharacter && !SkirmishCharacter->IsDead())
+		{
+			LivingCharacters.Add(SkirmishCharacter);
+		}
+	}
+
+	if (LivingCharacters.Num() == 0)
+	{
+		return;
+	}
+
+	LivingCharacters.Sort([](const ASkirmishCharacter& A, const ASkirmishCharacter& B)
+	{
+		return A.GetName() < B.GetName();
+	});
+
+	const int32 CurrentIndex = LivingCharacters.IndexOfByKey(SpectatedCharacter.Get());
+	const int32 NewIndex = CurrentIndex == INDEX_NONE ? 0 : (CurrentIndex + Step + LivingCharacters.Num()) % LivingCharacters.Num();
+
+	// The old one goes back to normal on this screen
+	if (SpectatedCharacter.IsValid())
+	{
+		SpectatedCharacter->SetViewedInFirstPerson(false);
+	}
+
+	SpectatedCharacter = LivingCharacters[NewIndex];
+
+	// Watching a bot again : leave the free camera
+	if (SpectateView == ESkirmishSpectateView::Free)
+	{
+		SpectateView = ESkirmishSpectateView::ThirdPerson;
+	}
+
+	ApplySpectateView();
+}
+
+void ASkirmishPlayerController::ApplySpectateView()
+{
+	ASkirmishCharacter* SkirmishCharacter = SpectatedCharacter.Get();
+	FString TargetName = TEXT("Free Camera");
+	FString ViewName = TEXT("Free");
+
+	if (SkirmishCharacter)
+	{
+		SkirmishCharacter->SetViewedInFirstPerson(SpectateView == ESkirmishSpectateView::FirstPerson);
+	}
+
+	if (SpectateView == ESkirmishSpectateView::Free || !SkirmishCharacter)
+	{
+		ASpectatorPawn* Spectator = GetSpectatorPawn();
+
+		if (Spectator && PlayerCameraManager)
+		{
+			// The free camera starts where the view is now
+			Spectator->SetActorLocation(PlayerCameraManager->GetCameraLocation());
+			SetControlRotation(PlayerCameraManager->GetCameraRotation());
+			SetViewTargetWithBlend(Spectator, 0.2f);
+		}
+	}
+	else
+	{
+		SetViewTargetWithBlend(SkirmishCharacter, 0.2f);
+
+		const APlayerState* WatchedState = SkirmishCharacter->GetPlayerState();
+		TargetName = WatchedState ? WatchedState->GetPlayerName() : SkirmishCharacter->GetName();
+		ViewName = SpectateView == ESkirmishSpectateView::FirstPerson ? TEXT("First Person") : TEXT("Third Person");
+	}
+
+	UWorld* World = GetWorld();
+	USkirmishEventSubsystem* SkirmishEvent = World ? World->GetSubsystem<USkirmishEventSubsystem>() : nullptr;
+
+	if (SkirmishEvent)
+	{
+		SkirmishEvent->OnSpectateChanged.Broadcast(TargetName, ViewName);
+	}
+}

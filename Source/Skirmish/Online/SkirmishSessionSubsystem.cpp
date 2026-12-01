@@ -653,3 +653,14 @@ void USkirmishSessionSubsystem::RegisterDedicatedServer(ESkirmishGameType GameTy
     }
 }
 
+void USkirmishSessionSubsystem::SetBotOptions(int32 NewBotCount, int32 NewBotDifficulty, bool bNewBotsOnly)
+{
+    BotCount = NewBotCount;
+    BotDifficulty = NewBotDifficulty;
+    bBotsOnly = bNewBotsOnly;
+}
+
+FString USkirmishSessionSubsystem::GetBotOptions() const
+{
+    return FString::Printf(TEXT("?Bots=%d?BotDifficulty=%d?BotsOnly=%d"), BotCount, BotDifficulty, bBotsOnly ? 1 : 0);
+}

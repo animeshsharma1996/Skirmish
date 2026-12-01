@@ -9,6 +9,7 @@
 #include "Actors/SkirmishPickup.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
+#include "AI/SkirmishBot/SkirmishBotController.h"
 
 ASkirmishGameMode::ASkirmishGameMode()
 {
@@ -38,6 +39,8 @@ void ASkirmishGameMode::BeginPlay()
             SkirmishSession->RegisterDedicatedServer(GameType, GameSession ? GameSession->MaxPlayers : 8);
         }
     }
+
+    SpawnBots();
 }
 
 void ASkirmishGameMode::RestartPlayer(AController* NewPlayer)
@@ -194,7 +197,8 @@ void ASkirmishGameMode::TickMatchTimer()
         return;
     }
 
-    const bool bWaiting = SkirmishGameState->GetPhase() == ESkirmishMatchPhase::Warmup && GetNumPlayers() < MinPlayersToStart;
+    // Bots count as players : one person and a few bots is a full match
+    const bool bWaiting = SkirmishGameState->GetPhase() == ESkirmishMatchPhase::Warmup && GetNumPlayers() + BotCount < MinPlayersToStart;
     SkirmishGameState->bWaitingForPlayers = bWaiting;
 
     if (bWaiting)
@@ -269,27 +273,36 @@ void ASkirmishGameMode::ResetMatch()
         return;
     }
 
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
-    {
-        APlayerController* PlayerController = It->Get();
+    // Players and bots : everyone with a Player State. A copy, because RestartPlayer can change the list
+    TArray<TObjectPtr<APlayerState>> Players = GameState ? GameState->PlayerArray : TArray<TObjectPtr<APlayerState>>();
 
-        if (!PlayerController)
+    for (APlayerState* PlayerState : Players)
+    {
+        ASkirmishPlayerState* SkirmishPlayerState = Cast<ASkirmishPlayerState>(PlayerState);
+        AController* OwningController = SkirmishPlayerState ? SkirmishPlayerState->GetOwningController() : nullptr;
+
+        if (!SkirmishPlayerState || !OwningController)
         {
             continue;
         }
 
-        if (ASkirmishPlayerState* PlayerState = PlayerController->GetPlayerState<ASkirmishPlayerState>())
+        SkirmishPlayerState->ResetStats();
+
+        // Spectators only watch
+        if (SkirmishPlayerState->IsOnlyASpectator())
         {
-            PlayerState->ResetStats();
+            continue;
         }
 
-        if (APawn* Pawn = PlayerController->GetPawn())
+        APawn* Pawn = OwningController->GetPawn();
+
+        if (Pawn)
         {
-            PlayerController->UnPossess();
+            OwningController->UnPossess();
             Pawn->Destroy();
         }
 
-        RestartPlayer(PlayerController);
+        RestartPlayer(OwningController);
     }
 
     ASkirmishGameState* SkirmishGameState = GetGameState<ASkirmishGameState>();
@@ -321,12 +334,26 @@ void ASkirmishGameMode::InitGame(const FString& MapName, const FString& Options,
         SkirmishGameState->TeamScores.Init(0, 2);
         SkirmishGameState->WinningTeam = INDEX_NONE;
     }
+
+    BotCount = FMath::Max(UGameplayStatics::GetIntOption(Options, TEXT("Bots"), 0), 0);
+    BotDifficultyIndex = UGameplayStatics::GetIntOption(Options, TEXT("BotDifficulty"), 1);
+    bBotsOnly = UGameplayStatics::GetIntOption(Options, TEXT("BotsOnly"), 0) != 0;
+
+    if (bBotsOnly && BotCount == 0)
+    {
+        BotCount = DefaultBotsOnlyCount;
+    }
 }
 
 void ASkirmishGameMode::GenericPlayerInitialization(AController* NewPlayer)
 {
     Super::GenericPlayerInitialization(NewPlayer);
 
+    InitPlayerTeam(NewPlayer);
+}
+
+void ASkirmishGameMode::InitPlayerTeam(AController* NewPlayer)
+{
     ASkirmishPlayerState* SkirmishPlayerState = NewPlayer ? NewPlayer->GetPlayerState<ASkirmishPlayerState>() : nullptr;
 
     if (!SkirmishPlayerState)
@@ -336,12 +363,10 @@ void ASkirmishGameMode::GenericPlayerInitialization(AController* NewPlayer)
 
     if (IsTeamGame())
     {
-        const int32 Team = PickTeam();
-        SkirmishPlayerState->SetTeamIndex(Team);
+        SkirmishPlayerState->SetTeamIndex(PickTeam());
 
         // The team shows as an outline, so the mesh keeps its own material
         SkirmishPlayerState->SetSkinMaterial(nullptr);
-
         return;
     }
 
@@ -564,4 +589,56 @@ bool ASkirmishGameMode::IsStartBlocked(const FVector& Location) const
     // The same size as a character's capsule
     const FCollisionShape Capsule = FCollisionShape::MakeCapsule(42.f, 96.f);
     return World->OverlapAnyTestByObjectType(Location, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), Capsule);
+}
+
+void ASkirmishGameMode::SpawnBots()
+{
+    UWorld* World = GetWorld();
+
+    if (!World || !BotControllerClass)
+    {
+        return;
+    }
+
+    USkirmishBotDifficulty* SkirmishBotDifficulty = BotDifficulties.IsValidIndex(BotDifficultyIndex) ? BotDifficulties[BotDifficultyIndex].Get() : nullptr;
+
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+    for (int32 BotIndex = 0; BotIndex < BotCount; BotIndex++)
+    {
+        ASkirmishBotController* SkirmishBotController = World->SpawnActor<ASkirmishBotController>(BotControllerClass, Params);
+
+        if (!SkirmishBotController)
+        {
+            continue;
+        }
+
+        // Set before the respawn, because OnPossess reads it
+        SkirmishBotController->SetDifficulty(SkirmishBotDifficulty);
+
+        APlayerState* BotState = SkirmishBotController->PlayerState;
+
+        if (BotState)
+        {
+            BotState->SetPlayerName(FString::Printf(TEXT("Bot %d"), BotIndex + 1));
+            BotState->SetIsABot(true);
+        }
+
+        // The same team and outline rules as players, then a body at a safe start
+        InitPlayerTeam(SkirmishBotController);
+        RestartPlayer(SkirmishBotController);
+    }
+}
+
+void ASkirmishGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
+{
+    // Bots Only : people watch, the bots play
+    if (bBotsOnly && NewPlayer)
+    {
+        NewPlayer->StartSpectatingOnly();
+        return;
+    }
+
+    Super::HandleStartingNewPlayer_Implementation(NewPlayer);
 }

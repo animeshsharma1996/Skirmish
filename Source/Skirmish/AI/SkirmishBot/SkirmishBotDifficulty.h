@@ -7,7 +7,7 @@
 
 // One asset per difficulty : Easy, Normal, Hard, Insane
 UCLASS(BlueprintType)
-class AIFORGAMES_API USkirmishBotDifficulty : public UDataAsset
+class SKIRMISH_API USkirmishBotDifficulty : public UDataAsset
 {
     GENERATED_BODY()
 

@@ -78,8 +78,10 @@ void USkirmishScoreboardWidget::Refresh()
         const bool bHasTeamColor = SkirmishGameState->IsTeamGame() && TeamColors.IsValidIndex(TeamIndex);
         const FLinearColor Color = bHasTeamColor ? TeamColors[TeamIndex] : FLinearColor::White;
 
-        Row->Setup(SkirmishPlayerState->GetPlayerName(), SkirmishPlayerState->GetKills(), SkirmishPlayerState->GetDeaths(),
-            FMath::RoundToInt(SkirmishPlayerState->GetPingInMilliseconds()), Color);
+        // Bots have no network connection, so their ping is meaningless
+        const int32 PingMs = SkirmishPlayerState->IsABot() ? -1 : FMath::RoundToInt(SkirmishPlayerState->GetPingInMilliseconds());
+
+        Row->Setup(SkirmishPlayerState->GetPlayerName(), SkirmishPlayerState->GetKills(), SkirmishPlayerState->GetDeaths(), PingMs, Color);
 
         RowList->AddChild(Row);
     }

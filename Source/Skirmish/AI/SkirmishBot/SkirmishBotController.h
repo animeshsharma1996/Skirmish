@@ -12,7 +12,7 @@ class UAISenseConfig_Sight;
 class USkirmishBotDifficulty;
 
 UCLASS()
-class AIFORGAMES_API ASkirmishBotController : public AAIController
+class SKIRMISH_API ASkirmishBotController : public AAIController
 {
 	GENERATED_BODY()
 
@@ -23,6 +23,8 @@ public:
     virtual ETeamAttitude::Type GetTeamAttitudeTowards(const AActor& Other) const override;
 
     USkirmishBotDifficulty* GetDifficulty() const;
+
+    void SetDifficulty(USkirmishBotDifficulty* NewDifficulty) { Difficulty = NewDifficulty; }
 
 protected:
     virtual void OnPossess(APawn* InPawn) override;
@@ -36,13 +38,6 @@ protected:
 
     UPROPERTY(VisibleAnywhere, Category = "AI")
     TObjectPtr<UAISenseConfig_Sight> SightConfig;
-
-    UFUNCTION()
-    void HandleBotEliminated(AController* EliminatedBy);
-
-    // 255 = No Team : the bot fights everyone (All vs All)
-    UPROPERTY(EditDefaultsOnly, Category = "Team")
-    uint8 TeamId = 255;
 
     // Empty = the default (Normal) values in the State Tree tasks
     UPROPERTY(EditDefaultsOnly, Category = "Difficulty")

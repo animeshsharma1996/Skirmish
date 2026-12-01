@@ -4,12 +4,14 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "Core/SkirmishTypes.h"
 #include "SkirmishPlayerController.generated.h"
 
 class UInputMappingContext;
 class UUserWidget;
 class USkirmishSessionSubsystem;
 class UInputAction;
+class ASkirmishCharacter;
 
 UCLASS(abstract)
 class ASkirmishPlayerController : public APlayerController
@@ -69,6 +71,29 @@ protected:
 	void OpenScoreboard();
 	void CloseScoreboard();
 	void ApplyStartCameraMode();
+
+	/** Bots Only : the same actions as Fire, Aim and Toggle Camera */
+	UPROPERTY(EditAnywhere, Category = "Input|Spectating")
+	TObjectPtr<UInputAction> SpectateNextAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Spectating")
+	TObjectPtr<UInputAction> SpectatePreviousAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Spectating")
+	TObjectPtr<UInputAction> SpectateViewAction;
+
+	virtual void PlayerTick(float DeltaTime) override;
+
+	ESkirmishSpectateView SpectateView = ESkirmishSpectateView::ThirdPerson;
+	TWeakObjectPtr<ASkirmishCharacter> SpectatedCharacter;
+	float SpectateSwitchDelay = 0.f;
+
+	bool IsWatchingBots() const;
+	void SpectateNext();
+	void SpectatePrevious();
+	void CycleSpectateView();
+	void SpectateStep(int32 Step);
+	void ApplySpectateView();
 
 	virtual void BeginPlay() override;
 	virtual void SetupInputComponent() override;

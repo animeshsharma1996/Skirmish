@@ -2,6 +2,7 @@
 #include "SkirmishHUDWidget.h"
 #include "SkirmishPauseMenuWidget.h"
 #include "SkirmishScoreboardWidget.h"
+#include "SkirmishSpectatorHUDWidget.h"
 
 void ASkirmishHUD::BeginPlay()
 {
@@ -110,5 +111,34 @@ void ASkirmishHUD::ShowScoreboard(bool bShow)
     else if (!bShow)
     {
         Scoreboard->RemoveFromParent();
+    }
+}
+
+void ASkirmishHUD::ShowSpectatorHUD()
+{
+    // Only once
+    if (SpectatorHUD || !SpectatorHUDClass)
+    {
+        return;
+    }
+
+    APlayerController* PlayerController = GetOwningPlayerController();
+
+    if (!PlayerController)
+    {
+        return;
+    }
+
+    // Watching : your own health and ammo mean nothing, so the game HUD goes
+    if (HUDWidget)
+    {
+        HUDWidget->RemoveFromParent();
+    }
+
+    SpectatorHUD = CreateWidget<USkirmishSpectatorHUDWidget>(PlayerController, SpectatorHUDClass);
+
+    if (SpectatorHUD)
+    {
+        SpectatorHUD->AddToViewport();
     }
 }

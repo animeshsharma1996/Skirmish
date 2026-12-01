@@ -74,9 +74,12 @@ void ASkirmishLobbyGameMode::StartMatch()
     UGameInstance* GameInstance = GetGameInstance();
     USkirmishSessionSubsystem* SkirmishSession = GameInstance ? GameInstance->GetSubsystem<USkirmishSessionSubsystem>() : nullptr;
 
+    FString BotOptions;
+
     if (SkirmishSession)
     {
         GameType = SkirmishSession->GetHostedGameType();
+        BotOptions = SkirmishSession->GetBotOptions();
     }
 
     UWorld* World = GetWorld();
@@ -84,6 +87,6 @@ void ASkirmishLobbyGameMode::StartMatch()
     if (World)
     {
         // The game type travels to the match Game Mode as a URL option
-        World->ServerTravel(FString::Printf(TEXT("%s?GameType=%d"), *MatchMapPath, static_cast<int32>(GameType)));
+        World->ServerTravel(FString::Printf(TEXT("%s?GameType=%d%s"), *MatchMapPath, static_cast<int32>(GameType), *BotOptions));
     }
 }

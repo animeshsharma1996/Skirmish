@@ -58,3 +58,11 @@ struct FSkirmishSessionResult
     UPROPERTY(BlueprintReadOnly, Category = "Online")
     int32 PingMs = 0;
 };
+
+UENUM(BlueprintType)
+enum class ESkirmishSpectateView : uint8
+{
+    ThirdPerson,
+    FirstPerson,
+    Free
+};

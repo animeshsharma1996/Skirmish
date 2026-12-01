@@ -9,6 +9,8 @@
 #include "SkirmishGameMode.generated.h"
 
 class ASkirmishPickup;
+class ASkirmishBotController;
+class USkirmishBotDifficulty;
 
 UCLASS(abstract)
 class ASkirmishGameMode : public AGameModeBase
@@ -24,6 +26,7 @@ public:
 	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
 	virtual void GenericPlayerInitialization(AController* NewPlayer) override;
 	virtual void Logout(AController* Exiting) override;
+	virtual void HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer) override;
 
 	bool CanDamage(AController* InstigatorController, AController* VictimController) const;
 
@@ -90,7 +93,25 @@ protected :
 
 	FLinearColor PickOutlineColour();
 
+	UPROPERTY(EditDefaultsOnly, Category = "Bots")
+	TSubclassOf<ASkirmishBotController> BotControllerClass;
+
+	/** Easy, Normal, Hard, Insane : the menu sends the index */
+	UPROPERTY(EditDefaultsOnly, Category = "Bots")
+	TArray<TObjectPtr<USkirmishBotDifficulty>> BotDifficulties;
+
+	/** Bots Only with no count chosen */
+	UPROPERTY(EditDefaultsOnly, Category = "Bots")
+	int32 DefaultBotsOnlyCount = 6;
+
+	void SpawnBots();
+	void InitPlayerTeam(AController* NewPlayer);
+
 private:
+	int32 BotCount = 0;
+	int32 BotDifficultyIndex = 1;
+	bool bBotsOnly = false;
+
 	FTimerHandle MatchTimer;
 	float OutlineHue = 0.f;
 	ESkirmishGameType GameType = ESkirmishGameType::AllVsAll;

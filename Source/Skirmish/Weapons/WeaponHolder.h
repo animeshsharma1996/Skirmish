@@ -20,4 +20,10 @@ public:
     virtual ASkirmishWeapon* GetCurrentWeapon() const = 0;
     virtual bool IsAiming() const = 0;
     virtual bool IsFirstPerson() const { return false; }
+
+    /** This screen shows the first person view : your own character in first person, or a bot a spectator watches through */
+    virtual bool IsFirstPersonOnThisScreen() const { return false; }
+
+    /** Server only : fire the current weapon at a point, with extra spread (bots) */
+    virtual void FireAt(const FVector& AimTarget, float ExtraSpreadDegrees) {}
 };

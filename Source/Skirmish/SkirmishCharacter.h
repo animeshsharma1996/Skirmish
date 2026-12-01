@@ -94,9 +94,23 @@ public:
 
 	FORCEINLINE class USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
 	FORCEINLINE class UCameraComponent* GetFollowCamera() const { return FollowCamera; }
+
+	virtual void FireAt(const FVector& AimTarget, float ExtraSpreadDegrees) override;
+
+	/** A person on this machine controls it. Bots are locally controlled on the server, but not by a player */
+	bool IsLocalPlayer() const;
+
+	/** This screen only : a spectator watches through this character's eyes */
+	void SetViewedInFirstPerson(bool bNewViewedInFirstPerson);
+
+	virtual bool IsFirstPersonOnThisScreen() const override;
+
+	/** Where the first person camera looks : the control rotation for your own character, the replicated aim for anyone else */
+	FRotator GetFirstPersonViewRotation() const;
 	
 protected:
 	bool bDeathHandled = false;
+	bool bViewedInFirstPerson = false;
 	ESkirmishCameraMode AppliedCameraMode = ESkirmishCameraMode::ThirdPerson;
 	FRotator RecoilOffset = FRotator::ZeroRotator;
 

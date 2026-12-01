@@ -50,6 +50,9 @@ public:
 
     /** Server : a hit that passed the lag compensation check */
     void ApplyConfirmedHit(ASkirmishCharacter* HitCharacter, FName BoneName, const FVector& HitLocation, const FVector& ShotDirection);
+
+    /** Server only : a shot whose shooter is on the server, traced straight away */
+    void FireServerShot(const FVector& ShotDirection);
     FVector GetShotDirection(const FVector& AimTarget, bool bAiming) const;
     void PlayLocalFireEffects(const FVector& ShotDirection, int32 ShotId);
     int32 TakeShotId() { return ++LastShotId; }

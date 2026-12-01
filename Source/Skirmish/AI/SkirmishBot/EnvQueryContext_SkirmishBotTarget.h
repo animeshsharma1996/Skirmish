@@ -6,7 +6,7 @@
 
 // The actor the SkirmishBot is focusing on - its current target
 UCLASS()
-class AIFORGAMES_API UEnvQueryContext_SkirmishBotTarget : public UEnvQueryContext
+class SKIRMISH_API UEnvQueryContext_SkirmishBotTarget : public UEnvQueryContext
 {
     GENERATED_BODY()
 

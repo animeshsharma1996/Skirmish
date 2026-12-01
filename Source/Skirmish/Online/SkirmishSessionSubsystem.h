@@ -70,7 +70,15 @@ public:
 
     void RegisterDedicatedServer(ESkirmishGameType GameType, int32 MaxPlayers);
 
+    /** Remembered for the lobby, which adds them to the match URL */
+    void SetBotOptions(int32 NewBotCount, int32 NewBotDifficulty, bool bNewBotsOnly);
+    FString GetBotOptions() const;
+
 private:
+    int32 BotCount = 0;
+    int32 BotDifficulty = 1;
+    bool bBotsOnly = false;
+
     TSharedPtr<FOnlineSessionSearch> SessionSearch;
     TFunction<void()> AfterDestroy;
     bool bQuickMatchPending = false;

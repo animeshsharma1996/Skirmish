@@ -7,6 +7,7 @@
 #include "Components/TextBlock.h"
 #include "Online/SkirmishSessionSubsystem.h"
 #include "Core/SkirmishPlayerSettings.h"
+#include "Kismet/GameplayStatics.h"
 
 void USkirmishSessionsMenuWidget::NativeOnInitialized()
 {
@@ -58,6 +59,43 @@ void USkirmishSessionsMenuWidget::NativeOnInitialized()
     if (BackButton)
     {
         BackButton->OnClicked.AddDynamic(this, &USkirmishSessionsMenuWidget::HandleBackClicked);
+    }
+
+    if (MatchTypeBox)
+    {
+        MatchTypeBox->ClearOptions();
+        MatchTypeBox->AddOption(TEXT("Players"));
+        MatchTypeBox->AddOption(TEXT("Players + Bots"));
+        MatchTypeBox->AddOption(TEXT("Bots Only"));
+        MatchTypeBox->SetSelectedIndex(0);
+    }
+
+    if (BotCountBox)
+    {
+        BotCountBox->ClearOptions();
+
+        // Up to 11 : with you, that fills a 12 player match
+        for (int32 Count = 1; Count <= 11; Count++)
+        {
+            BotCountBox->AddOption(FString::FromInt(Count));
+        }
+
+        BotCountBox->SetSelectedIndex(5);
+    }
+
+    if (BotDifficultyBox)
+    {
+        BotDifficultyBox->ClearOptions();
+        BotDifficultyBox->AddOption(TEXT("Easy"));
+        BotDifficultyBox->AddOption(TEXT("Normal"));
+        BotDifficultyBox->AddOption(TEXT("Hard"));
+        BotDifficultyBox->AddOption(TEXT("Insane"));
+        BotDifficultyBox->SetSelectedIndex(1);
+    }
+
+    if (PlayOfflineButton)
+    {
+        PlayOfflineButton->OnClicked.AddDynamic(this, &USkirmishSessionsMenuWidget::HandlePlayOfflineClicked);
     }
 }
 
@@ -155,6 +193,7 @@ void USkirmishSessionsMenuWidget::HandleHostClicked()
 
     if (SkirmishSession)
     {
+        StoreBotOptions();
         SetStatus(TEXT("Hosting..."));
         SkirmishSession->HostGame(GetSelectedGameType());
     }
@@ -166,6 +205,7 @@ void USkirmishSessionsMenuWidget::HandleQuickMatchClicked()
 
     if (SkirmishSession)
     {
+        StoreBotOptions();
         SetStatus(TEXT("Looking for a game..."));
         SkirmishSession->QuickMatch(GetSelectedGameType());
     }
@@ -254,4 +294,51 @@ void USkirmishSessionsMenuWidget::HandleHostComplete(bool bWasSuccessful)
 void USkirmishSessionsMenuWidget::HandleJoinComplete(bool bWasSuccessful)
 {
     SetStatus(bWasSuccessful ? TEXT("Joining...") : TEXT("Could not join"));
+}
+
+int32 USkirmishSessionsMenuWidget::GetSelectedBotCount() const
+{
+    // Players only : no bots at all
+    if (!MatchTypeBox || MatchTypeBox->GetSelectedIndex() == 0 || !BotCountBox)
+    {
+        return 0;
+    }
+
+    return BotCountBox->GetSelectedIndex() + 1;
+}
+
+int32 USkirmishSessionsMenuWidget::GetSelectedBotDifficulty() const
+{
+    return BotDifficultyBox ? FMath::Max(BotDifficultyBox->GetSelectedIndex(), 0) : 1;
+}
+
+bool USkirmishSessionsMenuWidget::IsBotsOnlySelected() const
+{
+    return MatchTypeBox && MatchTypeBox->GetSelectedIndex() == 2;
+}
+
+void USkirmishSessionsMenuWidget::StoreBotOptions()
+{
+    USkirmishSessionSubsystem* SkirmishSession = GetSkirmishSession();
+
+    if (SkirmishSession)
+    {
+        SkirmishSession->SetBotOptions(GetSelectedBotCount(), GetSelectedBotDifficulty(), IsBotsOnlySelected());
+    }
+}
+
+void USkirmishSessionsMenuWidget::HandlePlayOfflineClicked()
+{
+    // Not set in Class Defaults : opening "None" falls back to the default map (the main menu)
+    if (OfflineMap.IsNull())
+    {
+        SetStatus(TEXT("Set Offline Map in the menu's Class Defaults"));
+        return;
+    }
+
+    const FString Options = FString::Printf(TEXT("GameType=%d?Bots=%d?BotDifficulty=%d?BotsOnly=%d"),
+        static_cast<int32>(GetSelectedGameType()), GetSelectedBotCount(), GetSelectedBotDifficulty(), IsBotsOnlySelected() ? 1 : 0);
+
+    // No login and no session : the match runs on this PC only, with no network at all
+    UGameplayStatics::OpenLevelBySoftObjectPtr(this, OfflineMap, true, Options);
 }

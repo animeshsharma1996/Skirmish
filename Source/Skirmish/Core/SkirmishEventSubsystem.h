@@ -13,6 +13,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLocalHealthChangedEvent, float, 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLocalHitMarkerEvent, bool, bKill, bool, bHeadshot);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLocalDamageTakenEvent, FVector, SourceLocation);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLocalAimBlockedEvent, bool, bBlocked);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnSpectateChangedEvent, const FString&, TargetName, const FString&, ViewName);
 
 UCLASS()
 class SKIRMISH_API USkirmishEventSubsystem : public UWorldSubsystem
@@ -43,4 +44,7 @@ public:
 
     UPROPERTY(BlueprintAssignable, Category = "Events")
     FOnLocalAimBlockedEvent OnLocalAimBlocked;
+
+    UPROPERTY(BlueprintAssignable, Category = "Events")
+    FOnSpectateChangedEvent OnSpectateChanged;
 };

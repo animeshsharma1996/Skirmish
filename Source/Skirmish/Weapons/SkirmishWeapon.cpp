@@ -88,7 +88,9 @@ void ASkirmishWeapon::OnRep_Ammo()
 void ASkirmishWeapon::NotifyAmmoChanged() const
 {
     const APawn* OwnerPawn = Cast<APawn>(GetOwner());
-    if (!OwnerPawn || !OwnerPawn->IsLocallyControlled())
+    const AController* OwnerController = OwnerPawn ? OwnerPawn->GetController() : nullptr;
+
+    if (!OwnerController || !OwnerController->IsLocalPlayerController())
     {
         return;
     }
@@ -214,10 +216,11 @@ float ASkirmishWeapon::GetDamageMultiplier(ESkirmishHitZone HitZone) const
 
 void ASkirmishWeapon::MulticastFireEffects_Implementation(FVector_NetQuantizeNormal ShotDirection)
 {
-    // The shooter already showed this shot when they fired
+    // The shooter already showed this shot when they fired. Bots did not : they have no screen
     const APawn* OwnerPawn = Cast<APawn>(GetOwner());
+    const AController* OwnerController = OwnerPawn ? OwnerPawn->GetController() : nullptr;
 
-    if (OwnerPawn && OwnerPawn->IsLocallyControlled())
+    if (OwnerController && OwnerController->IsLocalPlayerController())
     {
         return;
     }
@@ -607,3 +610,37 @@ bool ASkirmishWeapon::GetLeftHandGripInPivot(FTransform& OutTransform) const
     return true;
 }
 
+void ASkirmishWeapon::FireServerShot(const FVector& ShotDirection)
+{
+    UWorld* World = GetWorld();
+
+    if (!HasAuthority() || !World || !Muzzle || !CanFire())
+    {
+        return;
+    }
+
+    ConsumeAmmo();
+
+    const FVector Start = Muzzle->GetComponentLocation();
+    const FVector Direction = ShotDirection.GetSafeNormal();
+
+    FCollisionQueryParams Params;
+    Params.AddIgnoredActor(this);
+    Params.AddIgnoredActor(GetOwner());
+
+    // The same channel as bullets, so it hits the VisualMesh bones
+    FHitResult Hit;
+    const bool bHit = World->LineTraceSingleByChannel(Hit, Start, Start + Direction * Range, ECC_Bullet, Params);
+
+    if (bHit)
+    {
+        ASkirmishCharacter* HitCharacter = Cast<ASkirmishCharacter>(Hit.GetActor());
+
+        if (HitCharacter)
+        {
+            ApplyConfirmedHit(HitCharacter, Hit.BoneName, Hit.ImpactPoint, Direction);
+        }
+    }
+
+    MulticastFireEffects(Direction);
+}

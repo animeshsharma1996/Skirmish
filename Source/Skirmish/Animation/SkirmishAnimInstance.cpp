@@ -46,7 +46,7 @@ void USkirmishAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
         bIsAiming = WeaponHolder->IsAiming();
         bHasWeapon = WeaponHolder->GetCurrentWeapon() != nullptr;
         // Only your own screen holds the upper body still. Everyone else sees the full walk.
-        bIsFirstPerson = WeaponHolder->IsFirstPerson() && OwnerPawn->IsLocallyControlled();
+        bIsFirstPerson = WeaponHolder->IsFirstPersonOnThisScreen();
         UpdateWeaponAnimation(WeaponHolder);
         UpdateHandIK(WeaponHolder, DeltaSeconds);
     }

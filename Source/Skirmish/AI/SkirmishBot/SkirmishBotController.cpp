@@ -2,15 +2,15 @@
 #include "Components/StateTreeAIComponent.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISenseConfig_Sight.h"
-#include "SkirmishBotNeedsComponent.h"
 #include "SkirmishBotDifficulty.h"
-#include "GameFramework/Character.h"
-#include "GameFramework/CharacterMovementComponent.h"
-#include "Components/CapsuleComponent.h"
-#include "Components/SkeletalMeshComponent.h"
+#include "Core/SkirmishPlayerState.h"
+#include "SkirmishCharacter.h"
 
 ASkirmishBotController::ASkirmishBotController()
 {
+    // A Player State puts the bot on the scoreboard, in the kill feed and on a team
+    bWantsPlayerState = true;
+
     // We start the State Tree ourselves when the bot is possessed
     bStartAILogicOnPossess = false;
 
@@ -48,10 +48,6 @@ void ASkirmishBotController::OnPossess(APawn* InPawn)
 {
     Super::OnPossess(InPawn);
 
-    // Set the team before the State Tree starts.
-    // TeamId comes from the Blueprint, so it is read here, not in the constructor.
-    SetGenericTeamId(FGenericTeamId(TeamId));
-
     // Difficulty also changes how wide the bot can see
     if (IsValid(Difficulty) && IsValid(SightConfig) && IsValid(AIPerception))
     {
@@ -65,16 +61,6 @@ void ASkirmishBotController::OnPossess(APawn* InPawn)
         AIPerception->RequestStimuliListenerUpdate();
     }
 
-    // Listen for this bot being eliminated
-    if (IsValid(InPawn))
-    {
-        USkirmishBotNeedsComponent* SkirmishBotNeeds = InPawn->FindComponentByClass<USkirmishBotNeedsComponent>();
-        if (IsValid(SkirmishBotNeeds))
-        {
-            SkirmishBotNeeds->OnEliminated.AddUniqueDynamic(this, &ASkirmishBotController::HandleBotEliminated);
-        }
-    }
-
     // The pawn exists now, so the State Tree can find its context
     if (IsValid(StateTreeAI))
     {
@@ -84,18 +70,8 @@ void ASkirmishBotController::OnPossess(APawn* InPawn)
 
 void ASkirmishBotController::OnUnPossess()
 {
-    // Stop listening to the old pawn
-    APawn* BotPawn = GetPawn();
-    if (IsValid(BotPawn))
-    {
-        USkirmishBotNeedsComponent* SkirmishBotNeeds = BotPawn->FindComponentByClass<USkirmishBotNeedsComponent>();
-        if (IsValid(SkirmishBotNeeds))
-        {
-            SkirmishBotNeeds->OnEliminated.RemoveDynamic(this, &ASkirmishBotController::HandleBotEliminated);
-        }
-    }
-
-    // The bot was eliminated - stop thinking until it respawns
+    // Stop the State Tree while the pawn is still here : its tasks need the Character context.
+    // After Super the pawn is gone, and stopping then fails the tree's context check
     if (IsValid(StateTreeAI))
     {
         StateTreeAI->StopLogic(TEXT("Unpossessed"));
@@ -104,73 +80,33 @@ void ASkirmishBotController::OnUnPossess()
     Super::OnUnPossess();
 }
 
-void ASkirmishBotController::HandleBotEliminated(AController* EliminatedBy)
-{
-    ACharacter* BotCharacter = Cast<ACharacter>(GetPawn());
-    if (!IsValid(BotCharacter))
-    {
-        return;
-    }
-
-    UCharacterMovementComponent* CharacterMovement = BotCharacter->GetCharacterMovement();
-    if (IsValid(CharacterMovement))
-    {
-        CharacterMovement->DisableMovement();
-    }
-
-    // Let the body fall as a ragdoll
-    UCapsuleComponent* CapsuleComponent = BotCharacter->GetCapsuleComponent();
-    if (IsValid(CapsuleComponent))
-    {
-        CapsuleComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    }
-
-    USkeletalMeshComponent* SkeletalMesh = BotCharacter->GetMesh();
-    if (IsValid(SkeletalMesh))
-    {
-        SkeletalMesh->SetCollisionProfileName(TEXT("Ragdoll"));
-        SkeletalMesh->SetSimulatePhysics(true);
-    }
-
-    // Remove the body after a few seconds
-    BotCharacter->SetLifeSpan(5.f);
-
-    // OnUnPossess stops the State Tree. A pawn with no controller is ignored by Sense Target
-    UnPossess();
-}
-
 ETeamAttitude::Type ASkirmishBotController::GetTeamAttitudeTowards(const AActor& Other) const
 {
-    // Walls, stations and pickups are not on any side
-    const APawn* OtherPawn = Cast<APawn>(&Other);
-    if (!IsValid(OtherPawn))
+    // Only a living Skirmish character can be fought. Walls, pickups and a spectator's free camera
+    // (a pawn with a Player State) are on no side
+    const ASkirmishCharacter* OtherPawn = Cast<ASkirmishCharacter>(&Other);
+
+    if (!IsValid(OtherPawn) || OtherPawn->IsDead())
     {
         return ETeamAttitude::Neutral;
     }
 
-    // Pawns do not carry a team - their controller does
-    const IGenericTeamAgentInterface* OtherTeamAgent = Cast<IGenericTeamAgentInterface>(OtherPawn->GetController());
-    if (!OtherTeamAgent)
-    {
-        // No team (for example, the player in this project) - an enemy in a deathmatch
-        return ETeamAttitude::Hostile;
-    }
+    // Players and bots keep their team on the Player State
+    const ASkirmishPlayerState* MyState = GetPlayerState<ASkirmishPlayerState>();
+    const ASkirmishPlayerState* OtherState = OtherPawn->GetPlayerState<ASkirmishPlayerState>();
 
-    const FGenericTeamId MyTeamId = GetGenericTeamId();
-    const FGenericTeamId OtherTeamId = OtherTeamAgent->GetGenericTeamId();
-
-    // No Team on either side means All vs All
-    if (MyTeamId == FGenericTeamId::NoTeam || OtherTeamId == FGenericTeamId::NoTeam)
+    if (!IsValid(MyState) || !IsValid(OtherState))
     {
         return ETeamAttitude::Hostile;
     }
 
-    if (MyTeamId == OtherTeamId)
+    // INDEX_NONE is All vs All : everyone is an enemy
+    if (MyState->GetTeamIndex() == INDEX_NONE || MyState->GetTeamIndex() != OtherState->GetTeamIndex())
     {
-        return ETeamAttitude::Friendly;
+        return ETeamAttitude::Hostile;
     }
 
-    return ETeamAttitude::Hostile;
+    return ETeamAttitude::Friendly;
 }
 
 USkirmishBotDifficulty* ASkirmishBotController::GetDifficulty() const
