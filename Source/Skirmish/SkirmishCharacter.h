@@ -258,7 +258,7 @@ protected:
 	float MinWeaponAimDistance = 1500.f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Camera")
-	float CrouchingEyeHeight = 138.f; // Matches the steady crouch pose, so the view sits behind the arms, not under them
+	float CrouchingEyeHeight = 138.f; // Keeps the view behind the arms when crouched, not under them
 
 	/** How fast the eyes move between the two heights. High is snappy, like Valorant */
 	UPROPERTY(EditDefaultsOnly, Category = "Camera")

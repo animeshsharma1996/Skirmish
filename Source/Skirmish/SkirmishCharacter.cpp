@@ -816,7 +816,7 @@ void ASkirmishCharacter::UpdateHandStabilisation(float DeltaSeconds)
 		SmoothedHandRotationInView = HandInView.GetRotation();
 	}
 
-	// The movement clips no longer bob or twist the hips, so the hand only needs to follow its pose smoothly.
+	// The copy follows the real hand smoothly : quick bobs from the steps are cancelled, slow moves get through.
 	// It never freezes, so switching view while moving is the same as switching while standing still.
 	const float FollowAlpha = FMath::Clamp(DeltaSeconds * HandFollowSpeed, 0.f, 1.f);
 	SmoothedHandInView = FMath::VInterpTo(SmoothedHandInView, HandInView.GetLocation(), DeltaSeconds, HandFollowSpeed);
