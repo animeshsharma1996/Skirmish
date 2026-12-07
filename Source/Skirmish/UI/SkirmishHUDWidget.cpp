@@ -148,9 +148,21 @@ void USkirmishHUDWidget::HandleHitMarker(bool bKill, bool bHeadshot)
 {
     if (HitMarker)
     {
-        // White for a hit, red for a kill
-        HitMarker->SetColorAndOpacity(bKill ? FLinearColor::Red : FLinearColor::White);
-        HitMarkerTimeLeft = HitMarkerTime;
+        // White for a hit, gold and bigger for a headshot, red for a kill
+        FLinearColor MarkerColour = FLinearColor::White;
+
+        if (bKill)
+        {
+            MarkerColour = FLinearColor::Red;
+        }
+        else if (bHeadshot)
+        {
+            MarkerColour = HeadshotMarkerColour;
+        }
+
+        HitMarker->SetColorAndOpacity(MarkerColour);
+        HitMarker->SetRenderScale(FVector2D(bHeadshot ? HeadshotMarkerScale : 1.f));
+        HitMarkerTimeLeft = bHeadshot ? HitMarkerTime * 2.f : HitMarkerTime;
     }
 
     // A kill beats a headshot, a headshot beats a plain hit

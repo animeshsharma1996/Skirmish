@@ -8,6 +8,7 @@
 #include "SkirmishPlayerState.generated.h"
 
 class UMaterialInterface;
+class USkeletalMesh;
 
 UCLASS()
 class SKIRMISH_API ASkirmishPlayerState : public APlayerState
@@ -33,9 +34,22 @@ public:
     void SetOutlineColour(const FLinearColor& NewColour) { OutlineColour = NewColour; }
     FLinearColor GetOutlineColour() const { return OutlineColour; }
 
+    /** Server only : the weapon this player held last, equipped again on respawn */
+    void SetLastWeaponIndex(int32 NewIndex) { LastWeaponIndex = NewIndex; }
+    int32 GetLastWeaponIndex() const { return LastWeaponIndex; }
+
+    /** Server only : this player's skin for the whole match. The character replicates it */
+    void SetSkinMesh(USkeletalMesh* NewMesh) { SkinMesh = NewMesh; }
+    USkeletalMesh* GetSkinMesh() const { return SkinMesh; }
+
 protected:
     /** Only the server needs it : the character replicates the colour */
     FLinearColor OutlineColour = FLinearColor::Transparent;
+
+    int32 LastWeaponIndex = 0;
+
+    UPROPERTY()
+    TObjectPtr<USkeletalMesh> SkinMesh;
 
     /** Set locally straight away, then sent to the server so other players see the right pose */
     UPROPERTY(Replicated)

@@ -21,9 +21,13 @@
 #include "Core/SkirmishLagCompensation.h"
 #include "Core/SkirmishEventSubsystem.h"
 #include "NiagaraFunctionLibrary.h"
+#include "NiagaraComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/AudioComponent.h"
+#include "Perception/AISense_Hearing.h"
+#include "Camera/CameraShakeBase.h"
+#include "Engine/SkeletalMesh.h"
 
 ASkirmishCharacter::ASkirmishCharacter()
 {
@@ -270,6 +274,7 @@ void ASkirmishCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 	DOREPLIFETIME(ASkirmishCharacter, Health);
 	DOREPLIFETIME(ASkirmishCharacter, DeathDirection);
 	DOREPLIFETIME(ASkirmishCharacter, DeathVariant);
+	DOREPLIFETIME(ASkirmishCharacter, SkinMesh);
 	DOREPLIFETIME(ASkirmishCharacter, CurrentWeapon);
 	DOREPLIFETIME_CONDITION(ASkirmishCharacter, bIsAiming, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(ASkirmishCharacter, bIsWalking, COND_SkipOwner);
@@ -1008,13 +1013,30 @@ void ASkirmishCharacter::HandleWeaponHit(AActor* HitActor, FVector Location, boo
 	{
 		if (bHeadshot)
 		{
-			HitCharacter->MulticastHeadshotSound(Location, this);
+			HitCharacter->MulticastHeadshot(Location, this);
 		}
 	}
 }
 
 void ASkirmishCharacter::UpdateFootsteps()
 {
+	// Server : running is a noise bots can hear, a couple of times a second. Walking and crouching stay silent
+	UWorld* World = GetWorld();
+
+	if (HasAuthority() && World)
+	{
+		const UCharacterMovementComponent* NoiseMovement = GetCharacterMovement();
+		const bool bRunning = !IsDead() && NoiseMovement && NoiseMovement->IsMovingOnGround() && !bIsCrouched && GetVelocity().Size2D() >= FootstepMinSpeed;
+
+		FootstepNoiseTimer -= World->GetDeltaSeconds();
+
+		if (bRunning && FootstepNoiseTimer <= 0.f)
+		{
+			FootstepNoiseTimer = 0.4f;
+			UAISense_Hearing::ReportNoiseEvent(World, GetActorLocation(), 0.5f, this, FootstepNoiseRange, TEXT("Footstep"));
+		}
+	}
+
 	// Every machine runs this from the replicated velocity, so everyone hears it. A dedicated server has no speakers
 	if (!FootstepLoopSound || GetNetMode() == NM_DedicatedServer)
 	{
@@ -1058,15 +1080,40 @@ void ASkirmishCharacter::UpdateFootsteps()
 	}
 }
 
-void ASkirmishCharacter::MulticastHeadshotSound_Implementation(FVector_NetQuantize Location, APawn* Shooter)
+void ASkirmishCharacter::MulticastHeadshot_Implementation(FVector_NetQuantize Location, APawn* Shooter)
 {
-	// The shooter already hears the HUD version
-	if (!HeadshotWorldSound || GetNetMode() == NM_DedicatedServer || (Shooter && Shooter->IsLocallyControlled()))
+	// A dedicated server has no screen and no speakers
+	if (GetNetMode() == NM_DedicatedServer)
 	{
 		return;
 	}
 
-	UGameplayStatics::PlaySoundAtLocation(this, HeadshotWorldSound, Location);
+	// Everyone sees the headshot, the shooter too : above where the head was when it was hit, for HeadshotEffectTime.
+	// Placed in the world, not attached, so it stays put while the body falls in its death animation
+	USkeletalMeshComponent* DisplayMesh = GetDisplayMesh();
+	UWorld* World = GetWorld();
+
+	if (HeadshotEffect && DisplayMesh && World)
+	{
+		const FVector EffectLocation = DisplayMesh->GetSocketLocation(HeadshotEffectSocket) + HeadshotEffectOffset;
+		UNiagaraComponent* Effect = UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, HeadshotEffect, EffectLocation, FRotator::ZeroRotator,
+			FVector(1.f), false);
+
+		if (Effect)
+		{
+			TWeakObjectPtr<UNiagaraComponent> WeakEffect = Effect;
+			FTimerHandle EffectTimer;
+			World->GetTimerManager().SetTimer(EffectTimer, FTimerDelegate::CreateWeakLambda(this, [WeakEffect]()
+			{
+				if (WeakEffect.IsValid())
+				{
+					WeakEffect->DestroyComponent();
+				}
+			}), HeadshotEffectTime, false);
+		}
+	}
+
+	// No sound here : the headshot sound is the shooter's reward, played by their own HUD only
 }
 
 void ASkirmishCharacter::UpdateAimBlocked()
@@ -1134,12 +1181,14 @@ float ASkirmishCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 	}
 
 	float ZoneDamage = DamageAmount;
+	bool bHeadshotHit = false;
 
 	// Point damage knows which bone was hit
 	if (DamageEvent.IsOfType(FPointDamageEvent::ClassID))
 	{
 		const FPointDamageEvent& PointDamageEvent = static_cast<const FPointDamageEvent&>(DamageEvent);
 		const ESkirmishHitZone HitZone = GetHitZone(PointDamageEvent.HitInfo.BoneName);
+		bHeadshotHit = HitZone == ESkirmishHitZone::Head;
 		const ASkirmishWeapon* SkirmishWeapon = Cast<ASkirmishWeapon>(DamageCauser);
 
 		if (SkirmishWeapon)
@@ -1157,6 +1206,12 @@ float ASkirmishCharacter::TakeDamage(float DamageAmount, FDamageEvent const& Dam
 	if (DamageCauser && Controller && Controller->IsPlayerController())
 	{
 		ClientShowDamageDirection(DamageCauser->GetActorLocation());
+	}
+
+	// Still alive : a flinch everyone sees
+	if (!IsDead() && Applied > 0.f)
+	{
+		MulticastHitReact(GetHitDirection(DamageCauser), bHeadshotHit);
 	}
 
 	if (IsDead())
@@ -1399,6 +1454,15 @@ void ASkirmishCharacter::EquipWeapon(int32 Index)
 
 	CurrentWeapon = NewWeapon;
 	CurrentWeapon->SetActorHiddenInGame(false);
+
+	// Remembered on the Player State, so the next life starts with the same weapon
+	ASkirmishPlayerState* SkirmishPlayerState = GetPlayerState<ASkirmishPlayerState>();
+
+	if (SkirmishPlayerState)
+	{
+		SkirmishPlayerState->SetLastWeaponIndex(Index);
+	}
+
 	AttachWeapon(); // server does not get OnRep_CurrentWeapon
 }
 
@@ -1494,7 +1558,15 @@ void ASkirmishCharacter::HandleDeath()
 
 	if (GetNetMode() != NM_DedicatedServer)
 	{
-		PlayWeaponMontage(GetDeathMontage());
+		// Fast and from a chosen start, so the fall is quick like Valorant's
+		UAnimMontage* DeathMontage = GetDeathMontage();
+		USkeletalMeshComponent* CharacterMesh = GetMesh();
+		UAnimInstance* AnimInstance = CharacterMesh ? CharacterMesh->GetAnimInstance() : nullptr;
+
+		if (DeathMontage && AnimInstance)
+		{
+			AnimInstance->Montage_Play(DeathMontage, DeathMontagePlayRate, EMontagePlayReturnType::MontageLength, DeathMontageStartTime);
+		}
 
 		// The body vanishes the moment the death animation ends (straight away if there is none)
 		const float DeathLength = GetDeathAnimationLength();
@@ -1625,29 +1697,33 @@ float ASkirmishCharacter::GetDeathAnimationLength() const
 		return 0.f;
 	}
 
-	// Vanish before the blend out, so the body never starts to stand back up
-	return FMath::Max(DeathMontage->GetPlayLength() - DeathMontage->BlendOut.GetBlendTime(), 0.f);
+	// Vanish before the blend out, so the body never starts to stand back up. Shorter at a faster play rate
+	const float Remaining = DeathMontage->GetPlayLength() - DeathMontageStartTime - DeathMontage->BlendOut.GetBlendTime();
+	return FMath::Max(Remaining, 0.f) / FMath::Max(DeathMontagePlayRate, 0.1f);
+}
+
+ESkirmishHitDirection ASkirmishCharacter::GetHitDirection(const AActor* DamageCauser) const
+{
+	if (!DamageCauser)
+	{
+		return ESkirmishHitDirection::Front;
+	}
+
+	const FVector ToCauser = (DamageCauser->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+	const float Forward = FVector::DotProduct(GetActorForwardVector(), ToCauser);
+	const float Right = FVector::DotProduct(GetActorRightVector(), ToCauser);
+
+	if (FMath::Abs(Forward) >= FMath::Abs(Right))
+	{
+		return Forward >= 0.f ? ESkirmishHitDirection::Front : ESkirmishHitDirection::Back;
+	}
+
+	return Right >= 0.f ? ESkirmishHitDirection::Right : ESkirmishHitDirection::Left;
 }
 
 void ASkirmishCharacter::ChooseDeathAnimation(const AActor* DamageCauser)
 {
-	DeathDirection = ESkirmishHitDirection::Front;
-
-	if (DamageCauser)
-	{
-		const FVector ToCauser = (DamageCauser->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
-		const float Forward = FVector::DotProduct(GetActorForwardVector(), ToCauser);
-		const float Right = FVector::DotProduct(GetActorRightVector(), ToCauser);
-
-		if (FMath::Abs(Forward) >= FMath::Abs(Right))
-		{
-			DeathDirection = Forward >= 0.f ? ESkirmishHitDirection::Front : ESkirmishHitDirection::Back;
-		}
-		else
-		{
-			DeathDirection = Right >= 0.f ? ESkirmishHitDirection::Right : ESkirmishHitDirection::Left;
-		}
-	}
+	DeathDirection = GetHitDirection(DamageCauser);
 
 	// Picks one of the montages for that direction
 	DeathVariant = static_cast<uint8>(FMath::RandRange(0, 255));
@@ -1678,4 +1754,112 @@ UAnimMontage* ASkirmishCharacter::GetDeathMontage() const
 	}
 
 	return (*Montages)[DeathVariant % Montages->Num()];
+}
+
+void ASkirmishCharacter::MulticastHitReact_Implementation(ESkirmishHitDirection Direction, bool bHeadshot)
+{
+	UWorld* World = GetWorld();
+
+	if (!World || GetNetMode() == NM_DedicatedServer || IsDead())
+	{
+		return;
+	}
+
+	// A spray would restart the flinch on every bullet
+	if (World->GetTimeSeconds() - LastHitReactTime < HitReactCooldown)
+	{
+		return;
+	}
+
+	LastHitReactTime = World->GetTimeSeconds();
+
+	// Your own first person view : a small camera kick, never a body animation that ruins your aim
+	if (IsFirstPersonOnThisScreen())
+	{
+		APlayerController* PlayerController = Cast<APlayerController>(GetController());
+
+		if (HitReactCameraShake && PlayerController && PlayerController->IsLocalController())
+		{
+			PlayerController->ClientStartCameraShake(HitReactCameraShake, bHeadshot ? 1.5f : 1.f);
+		}
+
+		return;
+	}
+
+	const TArray<TObjectPtr<UAnimMontage>>* Montages = &FrontHitReactMontages;
+
+	switch (Direction)
+	{
+		case ESkirmishHitDirection::Back:
+			Montages = &BackHitReactMontages;
+			break;
+		case ESkirmishHitDirection::Left:
+			Montages = &LeftHitReactMontages;
+			break;
+		case ESkirmishHitDirection::Right:
+			Montages = &RightHitReactMontages;
+			break;
+		default:
+			break;
+	}
+
+	if (Montages->Num() == 0)
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* CharacterMesh = GetMesh();
+	UAnimInstance* AnimInstance = CharacterMesh ? CharacterMesh->GetAnimInstance() : nullptr;
+
+	if (AnimInstance)
+	{
+		// Its own slot (HitReact), so it never cuts off a reload or a fire montage
+		AnimInstance->Montage_Play((*Montages)[FMath::RandRange(0, Montages->Num() - 1)]);
+	}
+}
+
+void ASkirmishCharacter::SetSkinMesh(USkeletalMesh* NewMesh)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	SkinMesh = NewMesh;
+	ApplySkinMesh(); // the server does not get OnRep_SkinMesh
+}
+
+void ASkirmishCharacter::OnRep_SkinMesh()
+{
+	ApplySkinMesh();
+}
+
+void ASkirmishCharacter::ApplySkinMesh()
+{
+	// Same skeleton for every skin, so the Anim Blueprint, sockets, hit boxes and hand steadying all keep working
+	if (!SkinMesh || !VisualMesh || VisualMesh->GetSkeletalMeshAsset() == SkinMesh)
+	{
+		return;
+	}
+
+	VisualMesh->SetSkeletalMeshAsset(SkinMesh);
+
+	// The new mesh starts with its own materials and every bone shown : put the skin, outline and first person view back
+	ApplySkin();
+	ApplyOutline();
+
+	if (IsFirstPersonOnThisScreen())
+	{
+		ApplyCameraMode(ESkirmishCameraMode::FirstPerson);
+	}
+}
+
+void ASkirmishCharacter::EquipLastWeapon()
+{
+	const ASkirmishPlayerState* SkirmishPlayerState = GetPlayerState<ASkirmishPlayerState>();
+
+	if (HasAuthority() && SkirmishPlayerState)
+	{
+		EquipWeapon(SkirmishPlayerState->GetLastWeaponIndex());
+	}
 }

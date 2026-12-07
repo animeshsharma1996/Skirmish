@@ -58,6 +58,13 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Feedback")
     TObjectPtr<USoundBase> HeadshotSound;
 
+    /** A headshot gets its own hit marker : this colour, a little bigger, and shown a little longer */
+    UPROPERTY(EditDefaultsOnly, Category = "Feedback")
+    FLinearColor HeadshotMarkerColour = FLinearColor(1.f, 0.8f, 0.1f, 1.f);
+
+    UPROPERTY(EditDefaultsOnly, Category = "Feedback")
+    float HeadshotMarkerScale = 1.5f;
+
     UPROPERTY(EditDefaultsOnly, Category = "Feedback")
     TObjectPtr<USoundBase> KillSound;
 

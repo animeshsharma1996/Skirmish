@@ -15,6 +15,8 @@
 #include "../Core/SkirmishLagCompensation.h"
 #include "Engine/DamageEvents.h"
 #include "GameFramework/PawnMovementComponent.h"
+#include "Perception/AISense_Hearing.h"
+#include "Camera/PlayerCameraManager.h"
 
 ASkirmishWeapon::ASkirmishWeapon()
 {
@@ -451,8 +453,20 @@ void ASkirmishWeapon::SpawnTracer(const FVector& Start, const FVector& Direction
         return;
     }
 
+    // A thin streak far away is smaller than a pixel, so it flickers and looks jagged.
+    // Keep it at least a couple of pixels wide on this screen, measured at its closest point to the camera
+    float Width = TracerWidth;
+    APlayerCameraManager* CameraManager = UGameplayStatics::GetPlayerCameraManager(this, 0);
+
+    if (CameraManager)
+    {
+        const FVector CameraLocation = CameraManager->GetCameraLocation();
+        const FVector Closest = FMath::ClosestPointOnSegment(CameraLocation, Start, Start + Direction * Distance);
+        Width = FMath::Max(TracerWidth, FVector::Dist(CameraLocation, Closest) * TracerWidthPerDistance);
+    }
+
     Tracer->SetVariableFloat(TEXT("TracerLifetime"), Lifetime);
-    Tracer->SetVariableVec2(TEXT("TracerSize"), FVector2D(TracerWidth, TracerLength));
+    Tracer->SetVariableVec2(TEXT("TracerSize"), FVector2D(Width, TracerLength));
     Tracer->SetVariableVec3(TEXT("TracerVelocity"), FVector(TracerSpeed, 0.f, 0.f));
     Tracer->SetVariableLinearColor(TEXT("TracerColour"), TracerColour);
     Tracer->Activate(true);
@@ -470,6 +484,12 @@ void ASkirmishWeapon::ConsumeAmmo()
     Ammo = FMath::Max(Ammo - 1, 0);
     LastFireTime = World->GetTimeSeconds();
     NotifyAmmoChanged();
+
+    // Every shot is loud : bots in hearing range turn towards it. Runs on the server, where the bots are
+    if (Muzzle)
+    {
+        UAISense_Hearing::ReportNoiseEvent(World, Muzzle->GetComponentLocation(), 1.f, Cast<APawn>(GetOwner()), 0.f, TEXT("Gunshot"));
+    }
 }
 
 void ASkirmishWeapon::AddAmmo(int32 Amount)

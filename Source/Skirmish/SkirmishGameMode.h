@@ -11,6 +11,7 @@
 class ASkirmishPickup;
 class ASkirmishBotController;
 class USkirmishBotDifficulty;
+class USkeletalMesh;
 
 UCLASS(abstract)
 class ASkirmishGameMode : public AGameModeBase
@@ -106,6 +107,10 @@ protected :
 
 	void SpawnBots();
 	void InitPlayerTeam(AController* NewPlayer);
+
+	/** Skins : SCK meshes on the same skeleton. Each player and bot gets one at random for the whole match */
+	UPROPERTY(EditDefaultsOnly, Category = "Players")
+	TArray<TObjectPtr<USkeletalMesh>> CharacterSkins;
 
 private:
 	int32 BotCount = 0;

@@ -51,6 +51,14 @@ struct FSkirmishBotFindPatrolPointInstanceData
     UPROPERTY(EditAnywhere, Category = "Parameter", meta = (ClampMin = "100.0", Units = "cm"))
     float SearchRadius = 2000.f;
 
+    /** Explore like a player : pick a point anywhere on the map, not just nearby. Search Radius is the fallback */
+    UPROPERTY(EditAnywhere, Category = "Parameter")
+    bool bExploreWholeMap = true;
+
+    /** An explore point is at least this far away, so the bot crosses the map instead of shuffling on the spot */
+    UPROPERTY(EditAnywhere, Category = "Parameter", meta = (ClampMin = "0.0", Units = "cm"))
+    float MinTravelDistance = 1500.f;
+
     UPROPERTY(VisibleAnywhere, Category = "Output")
     FVector PatrolLocation = FVector::ZeroVector;
 };

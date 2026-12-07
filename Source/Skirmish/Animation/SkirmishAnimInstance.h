@@ -53,6 +53,15 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Skirmish")
     bool bIsFirstPerson = false;
 
+    /** How strongly the upper body holds its aim pose over the movement clips. Use it as the
+     *  Layered blend per bone's blend weight. 1 in first person. In third person : Third Person Hold Weight,
+     *  or 0 while moving when Skirmish.NaturalThirdPersonMovement is 1, so the gun and hands swing with the steps */
+    UPROPERTY(BlueprintReadOnly, Category = "Skirmish")
+    float UpperBodyHoldWeight = 1.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Skirmish")
+    float ThirdPersonHoldWeight = 0.7f;
+
     UPROPERTY(EditDefaultsOnly, Category = "Weapon Animation")
     TObjectPtr<UBlendSpace> DefaultMovementBlendSpace; /** Used when the weapon does not set its own */
 

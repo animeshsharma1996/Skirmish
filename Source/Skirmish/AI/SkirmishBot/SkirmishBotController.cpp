@@ -2,6 +2,11 @@
 #include "Components/StateTreeAIComponent.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISenseConfig_Sight.h"
+#include "Perception/AISenseConfig_Hearing.h"
+#include "Perception/AISense_Hearing.h"
+#include "Perception/AISense_Sight.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "SkirmishBotDifficulty.h"
 #include "Core/SkirmishPlayerState.h"
 #include "SkirmishCharacter.h"
@@ -30,8 +35,8 @@ ASkirmishBotController::ASkirmishBotController()
     SightConfig = CreateDefaultSubobject<UAISenseConfig_Sight>(TEXT("SightConfig"));
     if (IsValid(SightConfig))
     {
-        SightConfig->SightRadius = 2500.f;
-        SightConfig->LoseSightRadius = 3000.f;
+        SightConfig->SightRadius = SightRadius;
+        SightConfig->LoseSightRadius = SightRadius + 500.f;
         SightConfig->PeripheralVisionAngleDegrees = 70.f;
 
         // Only enemies are perceived - teammates are invisible to the bot's sight
@@ -42,11 +47,50 @@ ASkirmishBotController::ASkirmishBotController()
         AIPerception->ConfigureSense(*SightConfig);
         AIPerception->SetDominantSense(SightConfig->GetSenseImplementation());
     }
+
+    // Hearing : gunshots and footsteps report noises, so a bot turns to a fight it cannot see
+    HearingConfig = CreateDefaultSubobject<UAISenseConfig_Hearing>(TEXT("HearingConfig"));
+    if (IsValid(HearingConfig))
+    {
+        HearingConfig->HearingRange = HearingRange;
+        HearingConfig->SetMaxAge(NoiseMemory);
+        HearingConfig->DetectionByAffiliation.bDetectEnemies = true;
+        HearingConfig->DetectionByAffiliation.bDetectNeutrals = false;
+        HearingConfig->DetectionByAffiliation.bDetectFriendlies = false;
+
+        AIPerception->ConfigureSense(*HearingConfig);
+    }
 }
 
 void ASkirmishBotController::OnPossess(APawn* InPawn)
 {
     Super::OnPossess(InPawn);
+
+    // The values from the Blueprint, which the constructor could not read yet
+    if (IsValid(SightConfig) && IsValid(AIPerception))
+    {
+        SightConfig->SightRadius = SightRadius;
+        SightConfig->LoseSightRadius = SightRadius + 500.f;
+        AIPerception->ConfigureSense(*SightConfig);
+    }
+
+    if (IsValid(HearingConfig) && IsValid(AIPerception))
+    {
+        HearingConfig->HearingRange = HearingRange;
+        AIPerception->ConfigureSense(*HearingConfig);
+        AIPerception->OnTargetPerceptionUpdated.AddUniqueDynamic(this, &ASkirmishBotController::HandleTargetPerceptionUpdated);
+    }
+
+    // Bots run a little faster than players
+    ACharacter* BotCharacter = Cast<ACharacter>(InPawn);
+    if (IsValid(BotCharacter))
+    {
+        UCharacterMovementComponent* CharacterMovement = BotCharacter->GetCharacterMovement();
+        if (IsValid(CharacterMovement))
+        {
+            CharacterMovement->MaxWalkSpeed = RunSpeed;
+        }
+    }
 
     // Difficulty also changes how wide the bot can see
     if (IsValid(Difficulty) && IsValid(SightConfig) && IsValid(AIPerception))
@@ -107,6 +151,47 @@ ETeamAttitude::Type ASkirmishBotController::GetTeamAttitudeTowards(const AActor&
     }
 
     return ETeamAttitude::Friendly;
+}
+
+void ASkirmishBotController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus Stimulus)
+{
+    UWorld* World = GetWorld();
+
+    if (!World)
+    {
+        return;
+    }
+
+    const bool bHeard = Stimulus.Type == UAISense::GetSenseID<UAISense_Hearing>() && Stimulus.WasSuccessfullySensed();
+
+    // Lost sight of an enemy (out of the view cone, behind cover) : remember where, and go there next
+    // instead of turning back to a random patrol point
+    const bool bLostSight = Stimulus.Type == UAISense::GetSenseID<UAISense_Sight>() && !Stimulus.WasSuccessfullySensed();
+
+    if (!bHeard && !bLostSight)
+    {
+        return;
+    }
+
+    LastNoiseLocation = Stimulus.StimulusLocation;
+    LastNoiseTime = World->GetTimeSeconds();
+
+    // Only remembered : Find Patrol Point uses it as the next goal. Stopping the current move here made bots
+    // halt and idle every time anyone fired or ran nearby
+}
+
+bool ASkirmishBotController::ConsumeRecentNoise(FVector& OutLocation)
+{
+    UWorld* World = GetWorld();
+
+    if (!World || World->GetTimeSeconds() - LastNoiseTime > NoiseMemory)
+    {
+        return false;
+    }
+
+    OutLocation = LastNoiseLocation;
+    LastNoiseTime = -1000.f;
+    return true;
 }
 
 USkirmishBotDifficulty* ASkirmishBotController::GetDifficulty() const

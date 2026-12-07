@@ -58,6 +58,10 @@ void ASkirmishGameMode::RestartPlayer(AController* NewPlayer)
     if (SkirmishCharacter && PlayerState)
     {
         SkirmishCharacter->SetSkinMaterial(PlayerState->GetSkinMaterial());
+        SkirmishCharacter->SetSkinMesh(PlayerState->GetSkinMesh());
+
+        // Respawn with the weapon you were holding
+        SkirmishCharacter->EquipLastWeapon();
 
         // Team games : the team's outline as it is. All vs All : the player's own colour
         UMaterialInterface* NewOutline = AllVsAllOutlineMaterial;
@@ -131,13 +135,27 @@ void ASkirmishGameMode::PlayerEliminated(APawn* Victim, AController* VictimContr
 
     if (Victim)
     {
-        SpawnEliminationPickup(Victim->GetActorLocation());
+        const ASkirmishCharacter* VictimCharacter = Cast<ASkirmishCharacter>(Victim);
+        const float DeathLength = VictimCharacter ? VictimCharacter->GetDeathAnimationLength() : 0.f;
+        const FVector PickupLocation = Victim->GetActorLocation();
+
+        // The pickup appears when the body vanishes, at the end of the death animation
+        if (DeathLength > 0.f)
+        {
+            FTimerHandle PickupTimer;
+            GetWorldTimerManager().SetTimer(PickupTimer, FTimerDelegate::CreateWeakLambda(this, [this, PickupLocation]()
+            {
+                SpawnEliminationPickup(PickupLocation);
+            }), DeathLength, false);
+        }
+        else
+        {
+            SpawnEliminationPickup(PickupLocation);
+        }
 
         Victim->DetachFromControllerPendingDestroy();
 
         // The body stays for its death animation, and at least a moment so the last health update and hit marker arrive
-        const ASkirmishCharacter* VictimCharacter = Cast<ASkirmishCharacter>(Victim);
-        const float DeathLength = VictimCharacter ? VictimCharacter->GetDeathAnimationLength() : 0.f;
         Victim->SetLifeSpan(FMath::Max(DeathLength + 0.5f, 1.f));
     }
 
@@ -361,6 +379,12 @@ void ASkirmishGameMode::InitPlayerTeam(AController* NewPlayer)
     if (!SkirmishPlayerState)
     {
         return;
+    }
+
+    // A random skin, kept for the whole match. Empty list : everyone keeps the Blueprint's mesh
+    if (!SkirmishPlayerState->GetSkinMesh() && CharacterSkins.Num() > 0)
+    {
+        SkirmishPlayerState->SetSkinMesh(CharacterSkins[FMath::RandRange(0, CharacterSkins.Num() - 1)]);
     }
 
     if (IsTeamGame())

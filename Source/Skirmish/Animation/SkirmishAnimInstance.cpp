@@ -4,6 +4,13 @@
 #include "Animation/BlendSpace.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "GameFramework/PawnMovementComponent.h"
+#include "HAL/IConsoleManager.h"
+
+// Try it while playing : open the console and type Skirmish.NaturalThirdPersonMovement 1 (or 0)
+static TAutoConsoleVariable<int32> CVarNaturalThirdPersonMovement(
+    TEXT("Skirmish.NaturalThirdPersonMovement"),
+    0,
+    TEXT("1 : in third person the gun and hands swing with the movement clips. 0 : the upper body holds its aim pose"));
 
 void USkirmishAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 {
@@ -50,6 +57,21 @@ void USkirmishAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
         UpdateWeaponAnimation(WeaponHolder);
         UpdateHandIK(WeaponHolder, DeltaSeconds);
     }
+
+    // First person always holds still. Third person holds the aim pose, unless the natural movement is on and the character moves
+    float TargetHoldWeight = ThirdPersonHoldWeight;
+
+    if (bIsFirstPerson)
+    {
+        TargetHoldWeight = 1.f;
+    }
+    else if (CVarNaturalThirdPersonMovement.GetValueOnGameThread() != 0 && bShouldMove)
+    {
+        TargetHoldWeight = 0.f;
+    }
+
+    // Snap in first person (no blend when switching view), ease in third person so starting and stopping look smooth
+    UpperBodyHoldWeight = bIsFirstPerson ? 1.f : FMath::FInterpTo(UpperBodyHoldWeight, TargetHoldWeight, DeltaSeconds, 8.f);
 
     // One Blend Space for the Idle and Walk / Run states, so crouching needs no extra nodes in the graph
     LocomotionBlendSpace = (bIsCrouching && CrouchBlendSpace) ? CrouchBlendSpace : MovementBlendSpace;

@@ -2,6 +2,7 @@
 #include "StateTreeExecutionContext.h"
 #include "AIController.h"
 #include "NavigationSystem.h"
+#include "NavigationPath.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISense_Sight.h"
@@ -13,11 +14,16 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/PawnMovementComponent.h"
 #include "SkirmishBotController.h"
+#include "GameFramework/PlayerStart.h"
+#include "EngineUtils.h"
 #include "SkirmishBotDifficulty.h"
 
 // Finds the closest living pawn the bot can see
 static void UpdateSenseTarget(FSkirmishBotSenseTargetInstanceData& InstanceData)
 {
+    // Remembered, so the bot stays on the enemy it is already fighting
+    AActor* PreviousTarget = InstanceData.TargetActor;
+
     InstanceData.TargetActor = nullptr;
     InstanceData.bHasTarget = false;
     InstanceData.DistanceToTarget = 0.f;
@@ -60,6 +66,16 @@ static void UpdateSenseTarget(FSkirmishBotSenseTargetInstanceData& InstanceData)
             ClosestDistance = Distance;
             InstanceData.TargetActor = SeenPawn;
         }
+    }
+
+    // Stay on the current enemy while it is still in sight and alive. Only a lost target lets the closest one take over,
+    // so a bot does not flip between two enemies and turn back and forth
+    const APawn* PreviousPawn = Cast<APawn>(PreviousTarget);
+
+    if (IsValid(PreviousPawn) && PreviousPawn != BotPawn && IsValid(PreviousPawn->GetController()) && SeenActors.Contains(PreviousTarget))
+    {
+        InstanceData.TargetActor = PreviousTarget;
+        ClosestDistance = FVector::Dist(BotPawn->GetActorLocation(), PreviousTarget->GetActorLocation());
     }
 
     if (IsValid(InstanceData.TargetActor))
@@ -108,9 +124,84 @@ EStateTreeRunStatus FSkirmishBotFindPatrolPointTask::EnterState(FStateTreeExecut
         return EStateTreeRunStatus::Failed;
     }
 
-    FNavLocation RandomPoint;
-    if (!NavigationSystem->GetRandomReachablePointInRadius(BotPawn->GetActorLocation(), InstanceData.SearchRadius, RandomPoint))
+    // Search from the nav mesh under the bot. A bot standing just off the nav mesh (a ledge, a crate, a spawn
+    // outside the Nav Mesh Bounds Volume) would otherwise find no point and no path, and stand still forever
+    FNavLocation BotNavLocation;
+    if (!NavigationSystem->ProjectPointToNavigation(BotPawn->GetActorLocation(), BotNavLocation, FVector(300.f, 300.f, 500.f)))
     {
+        UE_LOG(LogTemp, Warning, TEXT("%s is off the nav mesh at %s : it cannot patrol. Check the Nav Mesh Bounds Volume covers it (press P)"),
+            *BotPawn->GetName(), *BotPawn->GetActorLocation().ToString());
+        return EStateTreeRunStatus::Failed;
+    }
+
+    const FVector BotLocation = BotNavLocation.Location;
+
+    // 1. A fight was heard : go and look
+    ASkirmishBotController* SkirmishBotController = Cast<ASkirmishBotController>(AIController);
+    FVector NoiseLocation;
+
+    if (IsValid(SkirmishBotController) && SkirmishBotController->ConsumeRecentNoise(NoiseLocation))
+    {
+        FNavLocation NoisePoint;
+        if (NavigationSystem->ProjectPointToNavigation(NoiseLocation, NoisePoint, FVector(500.f, 500.f, 500.f)))
+        {
+            InstanceData.PatrolLocation = NoisePoint.Location;
+            return EStateTreeRunStatus::Running;
+        }
+    }
+
+    // 2. Explore : somewhere far away on the map. Player Starts are spread over the whole map, so they make good goals
+    if (InstanceData.bExploreWholeMap)
+    {
+        TArray<FVector> Goals;
+
+        for (TActorIterator<APlayerStart> It(BotPawn->GetWorld()); It; ++It)
+        {
+            const FVector StartLocation = It->GetActorLocation();
+
+            if (FVector::Dist(BotLocation, StartLocation) >= InstanceData.MinTravelDistance)
+            {
+                Goals.Add(StartLocation);
+            }
+        }
+
+        // A few random points too, so bots do not only walk between spawns
+        for (int32 Try = 0; Try < 4; Try++)
+        {
+            FNavLocation FarPoint;
+            if (NavigationSystem->GetRandomReachablePointInRadius(BotLocation, InstanceData.MinTravelDistance * 4.f, FarPoint)
+                && FVector::Dist(BotLocation, FarPoint.Location) >= InstanceData.MinTravelDistance)
+            {
+                Goals.Add(FarPoint.Location);
+            }
+        }
+
+        // Shuffle through them until one has a path
+        while (Goals.Num() > 0)
+        {
+            const int32 Index = FMath::RandRange(0, Goals.Num() - 1);
+            FNavLocation GoalPoint;
+
+            if (NavigationSystem->ProjectPointToNavigation(Goals[Index], GoalPoint, FVector(300.f, 300.f, 300.f)))
+            {
+                const UNavigationPath* Path = NavigationSystem->FindPathToLocationSynchronously(BotPawn->GetWorld(), BotLocation, GoalPoint.Location, BotPawn);
+
+                if (Path && Path->IsValid() && !Path->IsPartial())
+                {
+                    InstanceData.PatrolLocation = GoalPoint.Location;
+                    return EStateTreeRunStatus::Running;
+                }
+            }
+
+            Goals.RemoveAtSwap(Index);
+        }
+    }
+
+    // 3. Fallback : anywhere nearby
+    FNavLocation RandomPoint;
+    if (!NavigationSystem->GetRandomReachablePointInRadius(BotLocation, InstanceData.SearchRadius, RandomPoint))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("%s found no patrol point from %s"), *BotPawn->GetName(), *BotLocation.ToString());
         return EStateTreeRunStatus::Failed;
     }
 

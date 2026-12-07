@@ -226,6 +226,10 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
     float TracerWidth = 6.f;
 
+    /** Far tracers get wider so they never turn into a thin, jagged line : at least this much width per cm of distance from your camera */
+    UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
+    float TracerWidthPerDistance = 0.0015f;
+
     /** Values above 1 glow. Sent as User.TracerColour */
     UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
     FLinearColor TracerColour = FLinearColor(10.f, 5.f, 1.5f, 1.f);

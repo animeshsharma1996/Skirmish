@@ -24,6 +24,8 @@ class USoundBase;
 class UAnimMontage;
 class UAudioComponent;
 class UMaterialInstanceDynamic;
+class UCameraShakeBase;
+class USkeletalMesh;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 
@@ -56,9 +58,19 @@ public:
 	UFUNCTION(Client, Unreliable)
 	void ClientShowDamageDirection(FVector_NetQuantize SourceLocation);
 
-	/** A headshot on this character : everyone nearby hears it, except the shooter (their HUD plays its own) */
+	/** A headshot on this character : everyone sees the effect. Only the shooter hears it, from their own HUD */
 	UFUNCTION(NetMulticast, Unreliable)
-	void MulticastHeadshotSound(FVector_NetQuantize Location, APawn* Shooter);
+	void MulticastHeadshot(FVector_NetQuantize Location, APawn* Shooter);
+
+	/** A hit that did not kill : a short flinch on every screen */
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastHitReact(ESkirmishHitDirection Direction, bool bHeadshot);
+
+	/** Server : the skin chosen for this player, kept across respawns on the Player State */
+	void SetSkinMesh(USkeletalMesh* NewMesh);
+
+	/** Server : equip the weapon this player last held, remembered on the Player State */
+	void EquipLastWeapon();
 
 	UFUNCTION(BlueprintCallable, Category = "Input")
 	virtual void DoMove(float Right, float Forward);
@@ -316,6 +328,14 @@ protected:
 	UPROPERTY(Replicated)
 	uint8 DeathVariant = 0;
 
+	/** Death animations play this much faster. Valorant's fall takes about a third of a second : Mixamo deaths need 2 to 3 */
+	UPROPERTY(EditDefaultsOnly, Category = "Death", meta = (ClampMin = "0.1"))
+	float DeathMontagePlayRate = 2.f;
+
+	/** Seconds into the death animation it starts from, to skip a slow wind-up before the fall */
+	UPROPERTY(EditDefaultsOnly, Category = "Death", meta = (ClampMin = "0.0"))
+	float DeathMontageStartTime = 0.f;
+
 	/** Plays where the body vanishes, when the death animation ends. Optional */
 	UPROPERTY(EditDefaultsOnly, Category = "Death")
 	TObjectPtr<UNiagaraSystem> DeathEffect;
@@ -342,11 +362,63 @@ protected:
 
 	bool bFootstepsPlaying = false;
 
+	/** Footsteps bots can hear : how far, and how often a running character reports one */
+	UPROPERTY(EditDefaultsOnly, Category = "Audio")
+	float FootstepNoiseRange = 1500.f;
+
+	float FootstepNoiseTimer = 0.f;
+
 	void UpdateFootsteps();
 
-	/** The 3D headshot sound other players hear. Give it an attenuation so it fades with distance */
-	UPROPERTY(EditDefaultsOnly, Category = "Audio")
-	TObjectPtr<USoundBase> HeadshotWorldSound;
+	/** Shown above the head after a headshot, on every screen (the shooter too) */
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	TObjectPtr<UNiagaraSystem> HeadshotEffect;
+
+	/** The bone or socket the headshot effect appears above (read once, at the moment of the hit) */
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	FName HeadshotEffectSocket = TEXT("head");
+
+	/** From that bone, in world space (Z up) : how far above the head the effect appears. It does not follow the head */
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	FVector HeadshotEffectOffset = FVector(0.f, 0.f, 10.f);
+
+	/** How long the effect stays, in seconds. It is removed after this, even if it loops */
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback", meta = (ClampMin = "0.1"))
+	float HeadshotEffectTime = 0.6f;
+
+	/** Hit reacts by the side the shot came from. Upper body only : use a montage slot of its own (HitReact) */
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	TArray<TObjectPtr<UAnimMontage>> FrontHitReactMontages;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	TArray<TObjectPtr<UAnimMontage>> BackHitReactMontages;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	TArray<TObjectPtr<UAnimMontage>> LeftHitReactMontages;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	TArray<TObjectPtr<UAnimMontage>> RightHitReactMontages;
+
+	/** A spray would restart the flinch every shot : at most one every this many seconds */
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	float HitReactCooldown = 0.35f;
+
+	/** Your own first person view : a small camera kick instead of the body animation */
+	UPROPERTY(EditDefaultsOnly, Category = "Hit Feedback")
+	TSubclassOf<UCameraShakeBase> HitReactCameraShake;
+
+	float LastHitReactTime = -100.f;
+
+	ESkirmishHitDirection GetHitDirection(const AActor* DamageCauser) const;
+
+	/** The character mesh players see : a random skin from the Game Mode */
+	UPROPERTY(ReplicatedUsing = OnRep_SkinMesh)
+	TObjectPtr<USkeletalMesh> SkinMesh;
+
+	UFUNCTION()
+	void OnRep_SkinMesh();
+
+	void ApplySkinMesh();
 
 	UPROPERTY(EditDefaultsOnly, Category = "Spawn")
 	float SpawnProtectionTime = 1.5f;
